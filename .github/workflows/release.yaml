@@ -36,7 +36,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-    uses: leinardi/gh-reusable-workflows/.github/workflows/version-bump-pr.yaml@83b67e285a75505ff27d4ce827235335b8101527 # v1.6.1
+    uses: leinardi/gh-reusable-workflows/.github/workflows/version-bump-pr.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
     with:
       version: ${{ inputs.version }}
       dry_run: ${{ inputs.dry_run }}
@@ -51,7 +51,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    uses: leinardi/gh-reusable-workflows/.github/workflows/release-on-merge.yaml@83b67e285a75505ff27d4ce827235335b8101527 # v1.6.1
+    uses: leinardi/gh-reusable-workflows/.github/workflows/release-on-merge.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
     with:
       tag_prefix: adversarial-review-loop--v
       version_command: jq -r .version .claude-plugin/plugin.json
@@ -62,7 +62,7 @@ jobs:
     if: needs.release.outputs.release == 'true'
     permissions:
       contents: write
-    uses: leinardi/gh-reusable-workflows/.github/workflows/simple-tag-and-release.yaml@83b67e285a75505ff27d4ce827235335b8101527 # v1.6.1
+    uses: leinardi/gh-reusable-workflows/.github/workflows/simple-tag-and-release.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
     with:
       version: ${{ needs.release.outputs.tag }}
       tag_prefix: adversarial-review-loop--v
