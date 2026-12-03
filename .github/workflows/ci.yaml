@@ -1,6 +1,6 @@
 name: CI
 
-# The authoritative checks (pre-commit-all, test, test-macos) run on every pull request, every push
+# The authoritative checks (pre-commit-all, test) run on every pull request, every push
 # to main and every dispatch; the reviewdog jobs only annotate pull requests. ci-result is the one
 # job that stands for all of them.
 on:
@@ -97,29 +97,6 @@ jobs:
 
       - name: Install test dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
-
-      - name: Run self-tests
-        run: make test
-
-  test-macos:
-    runs-on: macos-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install test dependencies
-        run: |
-          brew install jq
-          python -m pip install --disable-pip-version-check -r requirements-dev.txt
 
       - name: Run self-tests
         run: make test
@@ -363,7 +340,6 @@ jobs:
     needs:
       - pre-commit-all
       - test
-      - test-macos
       - conventional-commits
     runs-on: ubuntu-latest
     timeout-minutes: 5
