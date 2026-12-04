@@ -23,7 +23,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { asOf, COMMANDS, openPane, registerCommands, runCommand, showNow } from './commands'
 import { engine } from './engine'
-import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
+import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, resetAnswers, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
 import { countStep, deliver, registerReviewer, resetCheckedModels, REVIEWER, reviewerDecision, runHandback, runSubagentCall } from './reviewer'
 import { TOOLS, type ToolName } from './text'
 import { pane, registerUi, showBusy } from './ui'
@@ -101,6 +101,8 @@ export const register: Register = on => {
     session.id = await $.session.id()
     // A reload starts the session's hooks again: what an earlier session wrote is not this one's.
     resetWrites()
+    // Nor what the person typed or answered there.
+    resetAnswers()
     // A model checked by an earlier session is checked again: access can change between sessions.
     resetCheckedModels()
     // A pane the person closed stays closed for their session, not for the next one (`/clear`).
@@ -169,7 +171,7 @@ export const register: Register = on => {
       session.turnRunning = true
       // What changed the run outside this session is drawn before the turn: never in its way.
       await refreshIfChanged($).catch(() => undefined)
-      await answerQueued($).catch(() => undefined)
+      await answerQueued($, e.text).catch(() => undefined)
       await showBusy($, true).catch(() => undefined)
     }
     return next(e)
@@ -184,7 +186,7 @@ export const register: Register = on => {
     const entered = await next(e)
     if (e.command !== undefined || !PERSON.has(e.origin.kind) || 'drop' in entered) return entered
     if (e.turnId === undefined) await answered($).catch(() => undefined)
-    else answerAtNextTurn()
+    else answerAtNextTurn(e.text)
     return entered
   })
 
@@ -202,7 +204,10 @@ export const register: Register = on => {
     if (e.agentId === undefined) await sweepRoots($)
     const done = await next(e)
     // An interrupted or failed turn hands control back to the person.
-    if (e.agentId === undefined && e.reason === 'answer') await continueRun($)
+    if (e.agentId === undefined && e.reason === 'answer') {
+      await retryAnswered($).catch(() => undefined)
+      await continueRun($)
+    }
     return done
   })
 

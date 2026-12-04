@@ -51,8 +51,10 @@ and asks the person when the engine says the run waits for them.
 - **Holding for the person.** `ask_user` (`ask-user`) records Claude's question, and `next-action`
   yields on it, so a turn that ends on a question is not answered by the next prompt. A message
   the person sends (a `prompt.submit` from the composer, a phone or the SDK host, never a command)
-  clears it (`answered`) once it entered: at once when the session was idle, and when the next turn
-  starts for one typed during a turn. `/arl-resume`, `/arl-accept` and `/arl-finish` clear it too.
+  clears it (`answered`) once it entered: at once when the session was idle, and for one typed
+  during a turn when the turn that reads it starts (its text). An answer the engine failed to take
+  is tried again before the turn's end continues the run. `/arl-resume`, `/arl-accept` and
+  `/arl-finish` clear it too.
 
 ## The engine
 

@@ -353,9 +353,41 @@ test('a message typed during a turn answers when the next turn starts, never at 
   expect(w.commands()).not.toContain('answered')
   // Only the person's own message: the loop submitted nothing of its own.
   expect(w.submitted).toEqual(['use the design tokens'])
-  // The queued message starts the next turn: Claude reads it now.
-  await $.turn.start({ turnId: 't2' } as never)
+  // A turn on anything else (a notification) answers nothing.
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  expect(w.commands()).not.toContain('answered')
+  // The queued message starts its turn: Claude reads it now.
+  await $.turn.start({ turnId: 't3', text: 'use the design tokens' } as never)
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+})
+
+test('a message typed in a session before it was cleared answers nothing in the next', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await $.prompt.submit({ text: 'use the design tokens', wait: false, origin: { kind: 'composer' }, turnId: 't1' } as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await $.turn.start({ turnId: 't2', text: 'use the design tokens' } as never)
+  expect(w.commands()).not.toContain('answered')
+})
+
+test('an answer the engine failed to take is tried again before the turn end continues the run', async ($, on) => {
+  let tries = 0
+  const w = world(on, {
+    engine: {
+      status: STATUS,
+      'ask-user': ASKED,
+      answered: () => (++tries === 1 ? { ok: false, code: 'busy', error: 'locked' } : { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }),
+      'next-action': CONTINUE,
+    },
+  })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  await turnEnds($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(2)
+  expect(w.commands().lastIndexOf('answered')).toBeLessThan(w.commands().lastIndexOf('next-action'))
 })
 
 test('a message another hook dropped answers nothing', async ($, on) => {
