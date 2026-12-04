@@ -487,13 +487,31 @@ export async function askUser($: EngineInterface, input: Record<string, unknown>
  */
 let unacknowledged = false
 
+/** Messages the person typed while a turn ran, not yet read by a turn of their own. */
+const queued: string[] = []
+
+/** How many messages typed during a turn are kept: the few that follow the turn are what matter. */
+const MAX_QUEUED = 8
+
 /**
- * The person sent Claude a message: a question it held the loop on is answered, so the end of
- * this turn may continue the run. The engine is asked only when the run last read holds, after
- * drawing again a state another session changed.
+ * The session the person's pending answers (queued messages, an owed acknowledgement) belong to.
+ * Measured (STEP0 I2): `/clear` starts a new session id and fires no `session.start`, so the id
+ * is read each time, never cached; a reload keeps the id, and with it what is still owed.
  */
-export async function answered($: EngineInterface): Promise<void> {
-  if (session.dir === '') return
+let answersIn = ''
+
+/** Drop the pending answers of another session: `/clear` made a new one, which read none of them. */
+async function sameSession($: EngineInterface): Promise<void> {
+  const id = await $.session.id()
+  if (answersIn !== '' && id !== answersIn) {
+    queued.length = 0
+    unacknowledged = false
+  }
+  answersIn = id
+}
+
+/** Tell the engine the person answered, when the run last read holds; remember a failure. */
+async function acknowledge($: EngineInterface): Promise<void> {
   try {
     await refreshIfChanged($)
     if (!asked) {
@@ -506,16 +524,23 @@ export async function answered($: EngineInterface): Promise<void> {
   }
 }
 
-/** Before a turn's end continues the run: an answer the engine has not taken yet, tried again. */
-export async function retryAnswered($: EngineInterface): Promise<void> {
-  if (unacknowledged) await answered($)
+/**
+ * The person sent Claude a message while the session was idle: a question it held the loop on is
+ * answered, so the end of this turn may continue the run. The engine is asked only when the run
+ * last read holds, after drawing again a state another session changed.
+ */
+export async function answered($: EngineInterface): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  await acknowledge($)
 }
 
-/** Messages the person typed while a turn ran, not yet read by a turn of their own. */
-const queued: string[] = []
-
-/** How many messages typed during a turn are kept: the few that follow the turn are what matter. */
-const MAX_QUEUED = 8
+/** Before a turn's end continues the run: an answer this session owes the engine, tried again. */
+export async function retryAnswered($: EngineInterface): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  if (unacknowledged) await acknowledge($)
+}
 
 /**
  * The person typed `text` while Claude's turn ran: it answers once a turn starts on it. Kept only
@@ -524,38 +549,27 @@ const MAX_QUEUED = 8
  */
 export async function answerAtNextTurn($: EngineInterface, text: string): Promise<void> {
   if (!(await hasRun($))) return
-  const id = await $.session.id()
-  if (id !== queuedIn) resetAnswers()
-  queuedIn = id
+  await sameSession($)
   queued.push(text)
   if (queued.length > MAX_QUEUED) queued.splice(0, queued.length - MAX_QUEUED)
 }
 
-/** The session the queued messages were typed in: `/clear` starts another without a `session.start`. */
-let queuedIn = ''
-
-/** A new session (a reload, `/clear`): what the last one was typed or owed is not this one's. */
-export function resetAnswers(): void {
-  queued.length = 0
-  queuedIn = ''
-  unacknowledged = false
-}
-
 /**
- * A main turn starts on `text`: when it is exactly a message the person typed during an earlier turn,
- * Claude reads it now, so a question it held the loop on is answered. Any other turn (a
- * notification, the loop's own prompt) answers nothing. A message the engine delivered into the
- * running turn instead starts no turn of its own: the hold then stays until the person's next
- * message or `/arl-resume`, the safe way to be wrong.
+ * A main turn starts on `text`: when it is exactly a message the person typed during an earlier
+ * turn of this session, Claude reads it now, so a question it held the loop on is answered. Any
+ * other turn (a notification, the loop's own prompt) answers nothing, but retries what this
+ * session owes. A message the engine delivered into the running turn instead starts no turn of its
+ * own: the hold then stays until the person's next message or `/arl-resume`, the safe way to be
+ * wrong.
  */
 export async function answerQueued($: EngineInterface, text: string): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
   // The whole message, never a part: a notification that happens to contain a short reply ("1")
   // did not read it.
-  // Measured (STEP0 I2): `/clear` fires no `session.start`, only a new session id at the next turn.
-  if (queuedIn !== '' && (await $.session.id()) !== queuedIn) resetAnswers()
   const at = queued.indexOf(text)
   if (at >= 0) queued.splice(at, 1)
-  if (at >= 0 || unacknowledged) await answered($)
+  if (at >= 0 || unacknowledged) await acknowledge($)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

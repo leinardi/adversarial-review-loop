@@ -362,15 +362,37 @@ test('a message typed during a turn answers when the next turn starts, never at 
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
-test('a message typed in a session before it was cleared answers nothing in the next', async ($, on) => {
-  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) } } })
+test('an answer owed before /clear is not retried after it', async ($, on) => {
+  let id = 'session-1'
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: false, code: 'busy', error: 'locked' } }, sessionId: () => id })
   on('turn.start', (_, e) => e as never)
   await start($)
-  await $.prompt.submit({ text: 'use the design tokens', wait: false, origin: { kind: 'composer' }, turnId: 't1' } as never)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+  id = 'session-2'
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await turnEnds($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+})
+
+test('a reload keeps an answer still owed in the same session', async ($, on) => {
+  let tries = 0
+  const w = world(on, {
+    engine: {
+      status: STATUS,
+      // The reload finds the run as the failed answer left it: still holding.
+      attach: { ok: true, run: ASKED.run, foreign_review: false, effort: '' },
+      'ask-user': ASKED,
+      answered: () => (++tries === 1 ? { ok: false, code: 'busy', error: 'locked' } : { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }),
+    },
+  })
   await start($)
   await callTool($, 'ask_user', { question: 'pick a token set' })
-  await $.turn.start({ turnId: 't2', text: 'use the design tokens' } as never)
-  expect(w.commands()).not.toContain('answered')
+  await personTypes($)
+  await start($)
+  await turnEnds($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(2)
 })
 
 test('a new question drops an answer still owed to the one it replaces', async ($, on) => {

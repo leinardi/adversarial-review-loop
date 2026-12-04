@@ -23,7 +23,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { asOf, COMMANDS, openPane, registerCommands, runCommand, showNow } from './commands'
 import { engine } from './engine'
-import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, resetAnswers, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
+import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
 import { countStep, deliver, registerReviewer, resetCheckedModels, REVIEWER, reviewerDecision, runHandback, runSubagentCall } from './reviewer'
 import { TOOLS, type ToolName } from './text'
 import { pane, registerUi, showBusy } from './ui'
@@ -101,9 +101,6 @@ export const register: Register = on => {
     session.id = await $.session.id()
     // A reload starts the session's hooks again: what an earlier session wrote is not this one's.
     resetWrites()
-    // Nor what the person typed or answered there (`/clear`, which raises no session.start, is
-    // caught by its new session id: `answerQueued`).
-    resetAnswers()
     // A model checked by an earlier session is checked again: access can change between sessions.
     resetCheckedModels()
     // A pane the person closed stays closed for their session, not for the next one (`/clear`).
