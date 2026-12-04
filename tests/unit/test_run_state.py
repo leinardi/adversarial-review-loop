@@ -103,6 +103,58 @@ def test_the_loop_yields_whenever_the_user_or_a_review_is_awaited(tmp_path: Path
     assert run.data["last_continuation"] == "", "a yield must not spend the token"
 
 
+def test_a_question_asked_after_an_approval_holds_the_loop_until_the_user_answers(tmp_path: Path) -> None:
+    """**Fails on the old code**, which had no way to hold: the approval moved the token, so the
+    turn that ended on Claude's questions was answered by the next phase's prompt."""
+    run = make_run(tmp_path)
+    assert_continues(run, stage="phase", phase=1)
+    run.approve(moved(1), by="review")
+    run.ask_user("  which token set?  ")
+    assert next_action(run) == {"action": "yield", "reason": "asked-user", "question": "which token set?"}
+    assert run.summary()["asked_user"] == "which token set?"
+    assert run.data["last_continuation"] != "", "the earlier continuation stays spent"
+
+    assert run.answered() is True
+    assert run.answered() is False
+    assert run.summary()["asked_user"] is None
+    assert_continues(run, stage="phase", phase=2, says="Commit the approved phase")
+
+
+def test_a_question_asked_mid_phase_still_yields_once_answered_until_the_run_moves(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    assert_continues(run, stage="phase", phase=1)
+    run.ask_user("which one?")
+    assert_yields(run, "asked-user")
+    run.answered()
+    assert_yields(run, "unchanged")
+
+
+def test_resume_clears_a_question_claude_asked(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    run.ask_user("which one?")
+    run.resume()
+    assert run.data["asked_user"] is None
+    assert_continues(run, stage="phase", phase=1)
+
+
+def test_every_prompt_says_how_to_hold_for_the_user(tmp_path: Path) -> None:
+    run = make_run(tmp_path, phases=1, final_review=True)
+    assert_continues(run, stage="phase", phase=1, says="call ask_user")
+    run.record_changes_required()
+    assert_continues(run, stage="phase", phase=1, says="call ask_user")
+    run.approve(moved(1), by="review")
+    assert_continues(run, stage="final", says="call ask_user")
+    run.record_changes_required()
+    assert_continues(run, stage="final", says="call ask_user")
+
+
+def test_finish_clears_a_question_claude_asked(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    run.ask_user("which one?")
+    run.request_final()
+    assert run.data["asked_user"] is None
+
+
 def test_an_unknown_baseline_yields_and_names_the_root(tmp_path: Path) -> None:
     run = make_run(tmp_path)
     run.data["roots"][1]["baseline"] = "unknown"
@@ -220,6 +272,30 @@ def test_a_state_written_with_clarify_history_and_without_dispositions_loads(tmp
     loaded = RunState.load(run.paths)
     assert loaded is not None
     assert (loaded.data["dispositions"], loaded.dispositions_of("phase1")) == ([], {})
+
+
+def test_a_state_written_before_ask_user_loads_with_no_question(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    with locked_state(run.paths):
+        run.save()
+    document = json.loads(run.paths.state_file.read_text())
+    del document["asked_user"]
+    run.paths.state_file.write_text(json.dumps(document))
+    loaded = RunState.load(run.paths)
+    assert loaded is not None
+    assert loaded.data["asked_user"] is None
+
+
+@pytest.mark.parametrize("asked", ["which?", {"at": 1}, {"question": 3}], ids=["text", "no-question", "not-text"])
+def test_a_malformed_question_is_refused(tmp_path: Path, asked: object) -> None:
+    run = make_run(tmp_path)
+    with locked_state(run.paths):
+        run.save()
+    document = json.loads(run.paths.state_file.read_text())
+    document["asked_user"] = asked
+    run.paths.state_file.write_text(json.dumps(document))
+    with pytest.raises(StateLoadError):
+        RunState.load(run.paths)
 
 
 def test_a_state_written_with_one_proposed_commit_loads_it_as_the_only_candidate(tmp_path: Path) -> None:

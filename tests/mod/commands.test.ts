@@ -245,7 +245,7 @@ test('the tools\' full names come from the host\'s registration', async ($, on) 
   const w = world(on, { engine: { status: { ok: true, run: summary() }, 'next-action': { ...CONTINUE, compact: true } }, toolServer: 'renamed' })
   await start($, true)
   await $.turn.complete({ answer: 'done', reason: 'answer', durationMs: 5, isAborted: false, turnId: 't1' } as never)
-  expect(w.submitted).toEqual([`${CONTINUE.prompt}\n\nThe loop's tools, by their full names: set_phases is mcp__renamed__set_phases, add_root is mcp__renamed__add_root, review is mcp__renamed__review.`])
+  expect(w.submitted).toEqual([`${CONTINUE.prompt}\n\nThe loop's tools, by their full names: set_phases is mcp__renamed__set_phases, add_root is mcp__renamed__add_root, ask_user is mcp__renamed__ask_user, review is mcp__renamed__review.`])
 })
 
 test('/arl-implement --model passes the run its model', async () => {

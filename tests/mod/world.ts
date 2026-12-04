@@ -155,6 +155,10 @@ export type World = {
 
 export type WorldOptions = {
   engine: Script
+  /** The session id the host answers, read at each call (`/clear` changes it): `session-1` by default. */
+  sessionId?: () => string
+  /** Drop every submitted prompt, as a hook beneath the mod would. */
+  dropPrompts?: boolean
   /** Files the mod reads. */
   files?: Record<string, string>
   /** What the user picks at each question, in order; a missing answer dismisses it. */
@@ -267,7 +271,7 @@ function read(options: WorldOptions, state: World, path: string): string {
 export function world(on: On, options: WorldOptions): World {
   const { state, answer, choose } = scripted(options)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'session-1' }))
+  on('session.id', () => ({ value: options.sessionId?.() ?? 'session-1' }))
   on('tool.register', (_, e) => {
     state.registered.tools.push(e as Record<string, unknown>)
     return { value: { tool: `mcp__${options.toolServer ?? PLUGIN}__${e.name}` } }
@@ -356,6 +360,7 @@ export function world(on: On, options: WorldOptions): World {
     })
   }
   on('prompt.submit', (_, e) => {
+    if (options.dropPrompts === true) return { drop: 'dropped beneath the mod' }
     state.submitted.push(e.text)
     return { text: e.text }
   })

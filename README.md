@@ -85,10 +85,11 @@ tells Claude to stop and tell you.
 The `arl-` prefix is not decoration: Claude Code ships `/status`, `/resume` and `/config`, and
 refuses a plugin command of the same name.
 
-Claude itself uses three tools the plugin registers: `set_phases`, `add_root` (before it changes a
-folder outside every root through Bash) and `review`. After a review that asked for changes,
-`review` also takes Claude's dispositions: each finding, by its id (`r1.3`), fixed or rejected with
-a note, which the next reviewer checks against the code.
+Claude itself uses four tools the plugin registers: `set_phases`, `add_root` (before it changes a
+folder outside every root through Bash), `review`, and `ask_user`, which holds the loop when
+Claude ends its turn on a question for you: the loop prompts Claude again only after you reply.
+After a review that asked for changes, `review` also takes Claude's dispositions: each finding, by
+its id (`r1.3`), fixed or rejected with a note, which the next reviewer checks against the code.
 
 ## 🔧 Configuration
 

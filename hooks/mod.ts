@@ -23,7 +23,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { asOf, COMMANDS, openPane, registerCommands, runCommand, showNow } from './commands'
 import { engine } from './engine'
-import { addRoot, continueRun, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
+import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
 import { countStep, deliver, registerReviewer, resetCheckedModels, REVIEWER, reviewerDecision, runHandback, runSubagentCall } from './reviewer'
 import { TOOLS, type ToolName } from './text'
 import { pane, registerUi, showBusy } from './ui'
@@ -37,10 +37,15 @@ async function serve($: EngineInterface, name: string, input: Record<string, unk
       return addRoot($, input)
     case 'review':
       return review($, input, signal, deadlineMs)
+    case 'ask_user':
+      return askUser($, input)
     default:
       return undefined
   }
 }
+
+/** Where a prompt the person sent comes from (`PromptOrigin`): typed, from a phone, or the SDK host's turn. */
+const PERSON = new Set(['composer', 'bridge', 'sdk'])
 
 /** This plugin's tools by the full name the host gave each (`mcp__<plugin>__<name>`), to its own name. */
 const tools = new Map<string, string>()
@@ -164,9 +169,23 @@ export const register: Register = on => {
       session.turnRunning = true
       // What changed the run outside this session is drawn before the turn: never in its way.
       await refreshIfChanged($).catch(() => undefined)
+      await answerQueued($, e.text).catch(() => undefined)
       await showBusy($, true).catch(() => undefined)
     }
     return next(e)
+  })
+
+  // The person wrote to Claude: a question Claude held the loop on (`ask_user`) is answered. Only
+  // a message they sent themselves, never a command, a notification or the loop's own prompt, and
+  // only once it entered: a message another hook dropped answered nothing. One typed while a turn
+  // runs is read by Claude only after it: it answers when the next turn starts, never at Enter,
+  // which may come before or after the turn's own `ask_user`.
+  on('prompt.submit', async ($, e, next) => {
+    const entered = await next(e)
+    if (e.command !== undefined || !PERSON.has(e.origin.kind) || 'drop' in entered) return entered
+    if (e.turnId === undefined) await answered($).catch(() => undefined)
+    else await answerAtNextTurn($, e.text).catch(() => undefined)
+    return entered
   })
 
   // A reviewer's model requests are what its round cost grows with; nothing else counts them.
@@ -183,7 +202,10 @@ export const register: Register = on => {
     if (e.agentId === undefined) await sweepRoots($)
     const done = await next(e)
     // An interrupted or failed turn hands control back to the person.
-    if (e.agentId === undefined && e.reason === 'answer') await continueRun($)
+    if (e.agentId === undefined && e.reason === 'answer') {
+      await retryAnswered($).catch(() => undefined)
+      await continueRun($)
+    }
     return done
   })
 

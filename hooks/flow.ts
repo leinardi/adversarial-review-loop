@@ -53,11 +53,15 @@ let closedAt: number | undefined
  */
 let worked = false
 
+/** Whether the run last read holds for a question Claude asked the user (`ask_user`). */
+let asked = false
+
 /** Remember the run an answer describes, and show it. */
 export async function track($: EngineInterface, answer: Answer): Promise<void> {
   const run = answer.run as RunSummary | null | undefined
   if (run === undefined) return
   roots = run !== null && (run.status === 'active' || run.status === 'paused') ? run.roots.map(root => root.path) : null
+  asked = typeof run?.asked_user === 'string'
   // What the person sees must never stop the loop. The save drawn is the one the engine read,
   // never a stat taken after, and only once it is drawn: a newer save in between, or a draw that
   // failed, still reads as unseen (`refreshIfChanged`).
@@ -463,6 +467,109 @@ export async function setPhases($: EngineInterface, input: Record<string, unknow
   if (!answer.ok) return refused(answer)
   const summary = answer.run as RunSummary & { phases: string[]; phases_revision: number; phase: number }
   return `Phases recorded (revision ${summary.phases_revision}): ${summary.phases.map((phase, index) => `${index + 1}. ${phase}`).join('; ')}. ${summary.stage === 'final' ? 'Every phase is approved: call review for the final review.' : `Implement phase ${summary.phase}, then call review.`}`
+}
+
+/** `ask_user`: hold the loop until the person answers Claude's question. */
+export async function askUser($: EngineInterface, input: Record<string, unknown>): Promise<string> {
+  const question = typeof input.question === 'string' ? input.question.trim() : ''
+  if (question === '') return 'ask_user needs the question, in a few words.'
+  const answer = await run($, ['ask-user', `--question=${question}`])
+  if (!answer.ok) return refused(answer)
+  // The new question replaces the held one: an answer still owed to that one must not clear it.
+  unacknowledged = false
+  void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
+  return 'The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn.'
+}
+
+/**
+ * Whether the person answered but the engine did not take it (it failed, or threw): tried again
+ * at the next turn's start and end, so a failed acknowledgement never leaves the loop held.
+ */
+let unacknowledged = false
+
+/** Messages the person typed while a turn ran, not yet read by a turn of their own. */
+const queued: string[] = []
+
+/** How many messages typed during a turn are kept: the few that follow the turn are what matter. */
+const MAX_QUEUED = 8
+
+/**
+ * The session the person's pending answers (queued messages, an owed acknowledgement) belong to.
+ * Measured (STEP0 I2): `/clear` starts a new session id and fires no `session.start`, so the id
+ * is read each time, never cached; a reload keeps the id, and with it what is still owed.
+ */
+let answersIn = ''
+
+/** Drop the pending answers of another session: `/clear` made a new one, which read none of them. */
+async function sameSession($: EngineInterface): Promise<void> {
+  const id = await $.session.id()
+  if (answersIn !== '' && id !== answersIn) {
+    queued.length = 0
+    unacknowledged = false
+  }
+  answersIn = id
+}
+
+/** Tell the engine the person answered, when the run last read holds; remember a failure. */
+async function acknowledge($: EngineInterface): Promise<void> {
+  try {
+    await refreshIfChanged($)
+    if (!asked) {
+      unacknowledged = false
+      return
+    }
+    unacknowledged = !(await run($, ['answered'])).ok
+  } catch {
+    unacknowledged = true
+  }
+}
+
+/**
+ * The person sent Claude a message while the session was idle: a question it held the loop on is
+ * answered, so the end of this turn may continue the run. The engine is asked only when the run
+ * last read holds, after drawing again a state another session changed.
+ */
+export async function answered($: EngineInterface): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  await acknowledge($)
+}
+
+/** Before a turn's end continues the run: an answer this session owes the engine, tried again. */
+export async function retryAnswered($: EngineInterface): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  if (unacknowledged) await acknowledge($)
+}
+
+/**
+ * The person typed `text` while Claude's turn ran: it answers once a turn starts on it. Kept only
+ * while a run is here, and only the latest few: one delivered into the running turn never starts a
+ * turn of its own to retire it.
+ */
+export async function answerAtNextTurn($: EngineInterface, text: string): Promise<void> {
+  if (!(await hasRun($))) return
+  await sameSession($)
+  queued.push(text)
+  if (queued.length > MAX_QUEUED) queued.splice(0, queued.length - MAX_QUEUED)
+}
+
+/**
+ * A main turn starts on `text`: when it is exactly a message the person typed during an earlier
+ * turn of this session, Claude reads it now, so a question it held the loop on is answered. Any
+ * other turn (a notification, the loop's own prompt) answers nothing, but retries what this
+ * session owes. A message the engine delivered into the running turn instead starts no turn of its
+ * own: the hold then stays until the person's next message or `/arl-resume`, the safe way to be
+ * wrong.
+ */
+export async function answerQueued($: EngineInterface, text: string): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  // The whole message, never a part: a notification that happens to contain a short reply ("1")
+  // did not read it.
+  const at = queued.indexOf(text)
+  if (at >= 0) queued.splice(at, 1)
+  if (at >= 0 || unacknowledged) await acknowledge($)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

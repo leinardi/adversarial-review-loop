@@ -68,6 +68,17 @@ export const TOOLS = {
       required: ['path'],
     },
   },
+  ask_user: {
+    description:
+      "Hold the adversarial-review-loop for the user's answer. Call it whenever you are about to end your turn on a question or a decision only the user can make (a choice the plan leaves open, an approval you need, several options to pick from), then end your turn with your questions. Without it the loop prompts you on at the end of your turn whenever the run moved (an approval in that turn), and your questions go unanswered. The loop prompts you again only after the user replies.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'What you ask the user, in a few words: shown to them while the loop holds.' },
+      },
+      required: ['question'],
+    },
+  },
   review: {
     description:
       "Ask for the adversarial review of the implemented phase (or the final review); on approval, commit each changed git repository, then do what the answer says. First run the project's checks yourself and pass what they printed as verification, with the directory each ran in; the reviewer does not run them. After a review that asked for changes, pass dispositions too: for each finding of that review (by its id, r<round>.<n>), whether you fixed it or reject it, with a note citing the file and line that shows it. A finding you reject with no such citation stays open. Returns the findings to fix, or the approval: on approval, commit each changed git repository by its own conventions, then do what the answer says next (go on with the next phase, unless it says to stop or end your turn). The review sees every change since the last approval, in every root.",

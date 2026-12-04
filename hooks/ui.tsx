@@ -98,6 +98,7 @@ function reviewName(run: RunView, label: string): string {
 function hold(run: RunView): string | undefined {
   if (run.status === 'paused') return 'paused: /arl-resume continues it'
   if (run.waiting !== null) return `waits for you (${run.waiting.kind}): /arl-resume, /arl-accept or /arl-stop`
+  if (typeof run.asked_user === 'string') return `waits for your answer: ${run.asked_user}`
   const unknown = run.roots.filter(root => root.baseline === 'unknown').map(root => root.alias)
   if (unknown.length > 0) return `needs a baseline for ${unknown.join(', ')}`
   if (run.pending_review) return 'a review is pending (if none runs, /arl-resume abandons it)'
