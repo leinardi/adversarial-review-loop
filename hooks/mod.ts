@@ -186,7 +186,7 @@ export const register: Register = on => {
     const entered = await next(e)
     if (e.command !== undefined || !PERSON.has(e.origin.kind) || 'drop' in entered) return entered
     if (e.turnId === undefined) await answered($).catch(() => undefined)
-    else answerAtNextTurn(e.text)
+    else await answerAtNextTurn($, e.text).catch(() => undefined)
     return entered
   })
 

@@ -475,6 +475,8 @@ export async function askUser($: EngineInterface, input: Record<string, unknown>
   if (question === '') return 'ask_user needs the question, in a few words.'
   const answer = await run($, ['ask-user', `--question=${question}`])
   if (!answer.ok) return refused(answer)
+  // The new question replaces the held one: an answer still owed to that one must not clear it.
+  unacknowledged = false
   void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
   return 'The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn.'
 }
@@ -512,9 +514,18 @@ export async function retryAnswered($: EngineInterface): Promise<void> {
 /** Messages the person typed while a turn ran, not yet read by a turn of their own. */
 const queued: string[] = []
 
-/** The person typed `text` while Claude's turn ran: it answers once a turn starts on it. */
-export function answerAtNextTurn(text: string): void {
+/** How many messages typed during a turn are kept: the few that follow the turn are what matter. */
+const MAX_QUEUED = 8
+
+/**
+ * The person typed `text` while Claude's turn ran: it answers once a turn starts on it. Kept only
+ * while a run is here, and only the latest few: one delivered into the running turn never starts a
+ * turn of its own to retire it.
+ */
+export async function answerAtNextTurn($: EngineInterface, text: string): Promise<void> {
+  if (!(await hasRun($))) return
   queued.push(text)
+  if (queued.length > MAX_QUEUED) queued.splice(0, queued.length - MAX_QUEUED)
 }
 
 /** A new session (a reload, `/clear`): what the last one was typed or owed is not this one's. */
@@ -524,16 +535,18 @@ export function resetAnswers(): void {
 }
 
 /**
- * A main turn starts on `text`: when it is a message the person typed during an earlier turn,
+ * A main turn starts on `text`: when it is exactly a message the person typed during an earlier turn,
  * Claude reads it now, so a question it held the loop on is answered. Any other turn (a
  * notification, the loop's own prompt) answers nothing. A message the engine delivered into the
  * running turn instead starts no turn of its own: the hold then stays until the person's next
  * message or `/arl-resume`, the safe way to be wrong.
  */
 export async function answerQueued($: EngineInterface, text: string): Promise<void> {
-  const read = queued.filter(message => text.includes(message))
-  for (const message of read) queued.splice(queued.indexOf(message), 1)
-  if (read.length > 0 || unacknowledged) await answered($)
+  // The whole message, never a part: a notification that happens to contain a short reply ("1")
+  // did not read it.
+  const at = queued.indexOf(text)
+  if (at >= 0) queued.splice(at, 1)
+  if (at >= 0 || unacknowledged) await answered($)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

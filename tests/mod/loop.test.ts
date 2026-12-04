@@ -353,8 +353,9 @@ test('a message typed during a turn answers when the next turn starts, never at 
   expect(w.commands()).not.toContain('answered')
   // Only the person's own message: the loop submitted nothing of its own.
   expect(w.submitted).toEqual(['use the design tokens'])
-  // A turn on anything else (a notification) answers nothing.
+  // A turn on anything else answers nothing, one whose text merely contains the message included.
   await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.turn.start({ turnId: 't2b', text: 'Background task done: use the design tokens' } as never)
   expect(w.commands()).not.toContain('answered')
   // The queued message starts its turn: Claude reads it now.
   await $.turn.start({ turnId: 't3', text: 'use the design tokens' } as never)
@@ -370,6 +371,18 @@ test('a message typed in a session before it was cleared answers nothing in the 
   await callTool($, 'ask_user', { question: 'pick a token set' })
   await $.turn.start({ turnId: 't2', text: 'use the design tokens' } as never)
   expect(w.commands()).not.toContain('answered')
+})
+
+test('a new question drops an answer still owed to the one it replaces', async ($, on) => {
+  const w = world(on, {
+    engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: false, code: 'busy', error: 'locked' }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } },
+  })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  await callTool($, 'ask_user', { question: 'and the icon size?' })
+  await turnEnds($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
 test('an answer the engine failed to take is tried again before the turn end continues the run', async ($, on) => {
