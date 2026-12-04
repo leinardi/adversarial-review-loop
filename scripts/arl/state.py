@@ -11,7 +11,7 @@ Layout::
 
 The document holds the run id, the plan, the phases and their revision, the roots, the
 approvals, the round counter of the current stage, the pending review ticket and whatever the
-run is waiting on the user for. It is the one source :func:`next_action` answers from, so the
+run is waiting on the user for, or what Claude asked them. It is the one source :func:`next_action` answers from, so the
 mod never decides on its own whether the loop goes on.
 
 **Stages.** A run with no phases is in ``plan``; with an unapproved phase, in ``phase``; after the
@@ -56,6 +56,7 @@ from arl.atomic import locked, write_private_atomic
 from arl.errors import OcrlError, StateLoadError
 
 __all__ = [
+    "ASK_USER",
     "DISPOSITION_STATUSES",
     "MODEL_OVERLAY_KEYS",
     "RUN_DIR_NAME",
@@ -168,6 +169,8 @@ def new_document(*, plan_source: str, final_review: bool) -> dict[str, Any]:
         "pending_ticket": None,
         "last_ticket": None,
         "waiting": None,
+        # What Claude asked the user (`ask_user`), until the user answers: the loop holds meanwhile.
+        "asked_user": None,
         "last_continuation": "",
         # Aliases of removed roots: never given again, since round history and stall anchors
         # still name them.
@@ -208,6 +211,9 @@ _SCHEMA: Final[Mapping[str, type | tuple[type, ...]]] = {
 #: Absent is read as empty; present, the key must still hold its type.
 _LATER_KEYS: Final[Mapping[str, type]] = {"failure_history": list, "dispositions": list}
 
+#: Optional keys added later: absent is read as ``None``; present, a dict or ``None``.
+_LATER_OPTIONAL: Final = ("asked_user",)
+
 #: What a disposition may say of a finding.
 DISPOSITION_STATUSES: Final = ("fixed", "rejected")
 
@@ -220,6 +226,10 @@ def _validated(document: object) -> dict[str, Any]:
     for key, later in _LATER_KEYS.items():
         document.setdefault(key, later())
         if not isinstance(document[key], later):
+            raise StateLoadError(f"state.json field {key!r} is malformed")
+    for key in _LATER_OPTIONAL:
+        document.setdefault(key, None)
+        if document[key] is not None and not (isinstance(document[key], dict) and isinstance(document[key].get("question"), str)):
             raise StateLoadError(f"state.json field {key!r} is malformed")
     for key, kind in _SCHEMA.items():
         if not isinstance(document.get(key), kind) or (kind is int and isinstance(document.get(key), bool)):
@@ -501,6 +511,21 @@ class RunState:
         if isinstance(waiting, dict) and waiting.get("kind") == kind:
             self.data["waiting"] = None
 
+    def ask_user(self, question: str) -> None:
+        """Claude needs the user before it goes on: hold the loop until they answer.
+
+        No review or approval clears it, only the user: their next message (``answered``) or
+        ``/arl-resume``. A question asked again replaces the earlier one.
+        """
+        self.require_status("active", "paused")
+        self.data["asked_user"] = {"question": question.strip(), "at": int(time.time())}
+
+    def answered(self) -> bool:
+        """The user replied: the loop no longer holds for Claude's question. Whether one was asked."""
+        asked = self.data["asked_user"] is not None
+        self.data["asked_user"] = None
+        return asked
+
     def request_final(self) -> None:
         """``/arl-finish``: require the cumulative review, before or after the last phase approval.
 
@@ -512,6 +537,8 @@ class RunState:
         if self.data["final_approved"]:
             raise RunError("final-done", "the final review is already approved")
         self.data["final_requested"] = True
+        # The person moved the run on: a question Claude asked no longer holds it.
+        self.answered()
         if self.status == "complete":
             self.data["status"] = "active"
 
@@ -544,7 +571,7 @@ class RunState:
         going" answer passes its session while its own review tool call is the one asking.
         ``/arl-resume`` names no session (a command runs between turns, so no review of its session
         is in flight) and always abandons it. A decision the run was waiting on (a stall, the failure budget) is
-        cleared: ``resume`` is the user's "keep going". The continuation token is reset, so this
+        cleared, and so is a question Claude asked (``ask_user``): ``resume`` is the user's "keep going". The continuation token is reset, so this
         session is prompted even if the state is otherwise unchanged.
 
         A stopped run comes back too: ``stop`` only retired the pending ticket and set the status,
@@ -561,6 +588,7 @@ class RunState:
             self.invalidate_ticket("abandoned")
         self.data["status"] = "active"
         self.data["waiting"] = None
+        self.data["asked_user"] = None
         self.data["failures"] = self.data["transient_failures"] = 0
         self.data["last_continuation"] = ""
         return {"abandoned_review": abandoned, "pending_review": self.data["pending_ticket"] is not None}
@@ -602,6 +630,7 @@ class RunState:
             "final_required": self.final_required,
             "pending_review": self.data["pending_ticket"] is not None,
             "waiting": self.data["waiting"],
+            "asked_user": self.data["asked_user"]["question"] if self.data["asked_user"] else None,
             "state_stamp": self.stamp,
             "roots": [
                 {
@@ -691,6 +720,14 @@ def repositories(run: RunState) -> str:
     return f" (the run's git repositories: {', '.join(f'{root["alias"]} at {root["path"]}' for root in repos)})"
 
 
+#: How Claude holds the loop for the user: without it, a turn that ends on a question after the run
+#: moved (an approval in that same turn) is answered by the next prompt, not by the user.
+ASK_USER: Final = (
+    "If you need the user's decision or input before going on, call ask_user, then end your turn with your "
+    "questions: the loop prompts you no further until the user answers."
+)
+
+
 def _prompt(run: RunState, verify_cmd: str = "") -> str:
     # The configured checks are named in every prompt: the start prompt may be compacted away, or
     # the setting changed mid-run.
@@ -700,16 +737,16 @@ def _prompt(run: RunState, verify_cmd: str = "") -> str:
         return "The plan has no phases yet. Call set_phases with the plan's phases, then implement phase 1."
     if stage == "final":
         if run.data["rounds"]:
-            return f"The final review asked for changes. Fix the cumulative findings, {gates}, then call review again."
+            return f"The final review asked for changes. Fix the cumulative findings, {gates}, then call review again. {ASK_USER}"
         return (
             f"Every phase is approved. Commit the approved phase by each repository's conventions{repositories(run)}, "
-            f"{gates}, then run the final review: call review for the whole run."
+            f"{gates}, then run the final review: call review for the whole run. {ASK_USER}"
         )
     phase = run.current_phase()
     count = len(run.data["phases"])
     description = run.data["phases"][phase - 1]
     if run.data["rounds"]:
-        return f"The review of phase {phase} of {count} asked for changes. Fix the findings, {gates}, then call review again."
+        return f"The review of phase {phase} of {count} asked for changes. Fix the findings, {gates}, then call review again. {ASK_USER}"
     # The prompt may come after the work did (a resume, an accept): it must not claim either is undone.
     lead = (
         f"Commit the approved phase by each repository's conventions{repositories(run)} if that is not done yet, then implement (or finish)"
@@ -717,7 +754,7 @@ def _prompt(run: RunState, verify_cmd: str = "") -> str:
         else "Implement (or finish)"
     )
     first = f"Run the project's checks (`{verify_cmd}`)" if verify_cmd else "Run the project's gates"
-    return f"{lead} phase {phase} of {count}: {description}\n{first}, then call review."
+    return f"{lead} phase {phase} of {count}: {description}\n{first}, then call review. {ASK_USER}"
 
 
 def start_prompt(run: RunState, verify_cmd: str) -> str:
@@ -735,7 +772,7 @@ def start_prompt(run: RunState, verify_cmd: str) -> str:
         f"3. When a phase is implemented, {checks}, then call review with what they reported.\n"
         "4. Fix what the review finds and call review again. On approval, commit each changed git repository by "
         "its own conventions and go on with the next phase.\n\n"
-        "The loop prompts you after each turn while work remains. When a review hands a decision to the user, stop and tell them."
+        "The loop prompts you after each turn while work remains. When a review hands a decision to the user, stop and tell them. " + ASK_USER
     )
 
 
@@ -760,7 +797,7 @@ def resume_context(run: RunState, verify_cmd: str) -> str:
         "everything in a root is reviewed.\n"
         f"When a phase is implemented, {checks}, then call review with what they reported. Fix what the review finds "
         f"and call review again. On approval, commit each changed git repository by its own conventions{repositories(run)}. "
-        "When a review hands a decision to the user, stop and tell them."
+        "When a review hands a decision to the user, stop and tell them. " + ASK_USER
     )
 
 
@@ -784,7 +821,8 @@ def next_action(run: RunState | None, *, verify_cmd: str = "") -> dict[str, Any]
     """Whether the loop goes on after a main-loop turn, and the prompt that continues it.
 
     ``continue`` only when the run is active, no review is pending, no decision is waiting on the
-    user (a stall, the failure budget, an oversized diff, a root's baseline), work remains, and
+    user (a stall, the failure budget, an oversized diff, a root's baseline), Claude asked the user
+    nothing still unanswered (``ask_user``), work remains, and
     the run has moved since the last continuation. The token is recorded on ``continue`` so the
     same state is never prompted twice: a turn that ends without changing anything yields.
     Every other answer is ``yield``, and the caller saves the run only when it continued.
@@ -794,6 +832,9 @@ def next_action(run: RunState | None, *, verify_cmd: str = "") -> dict[str, Any]
     blocked = _blocker(run)
     if blocked is not None:
         return {"action": "yield", **blocked}
+    if run.data["asked_user"] is not None:
+        # Not a blocker of its own: a stall or a baseline is the user's to settle first anyway.
+        return {"action": "yield", "reason": "asked-user", "question": run.data["asked_user"]["question"]}
     token = _token(run)
     if token == run.data["last_continuation"]:
         return {"action": "yield", "reason": "unchanged", "token": token}

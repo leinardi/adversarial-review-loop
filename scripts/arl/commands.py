@@ -201,6 +201,27 @@ def cmd_resume(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": True, "run": run.summary(), "context": resume_context(run, cfg.as_str("verify_cmd")), **outcome}
 
 
+def cmd_ask_user(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
+    """Claude needs the user's answer: hold the loop until they give it."""
+    question = str(args.get("question") or "").strip()
+    if not question:
+        raise RunError("bad-question", "ask-user needs the question, in a few words")
+    with locked_state(paths) as loaded:
+        run = _require(loaded)
+        run.ask_user(question)
+        run.save()
+        return {"ok": True, "run": run.summary()}
+
+
+def cmd_answered(paths: RunPaths, _args: Mapping[str, Any]) -> dict[str, Any]:
+    """The user wrote to Claude: a question it asked is answered. Saved only when one was asked."""
+    with locked_state(paths) as run:
+        if run is None or not run.answered():
+            return {"ok": True, "cleared": False, **({"run": run.summary()} if run is not None else {})}
+        run.save()
+        return {"ok": True, "cleared": True, "run": run.summary()}
+
+
 def cmd_set_phases(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
     phases = args.get("phases")
     if not isinstance(phases, list) or not all(isinstance(phase, str) for phase in phases):
@@ -443,6 +464,8 @@ def cmd_accept(paths: RunPaths, _args: Mapping[str, Any]) -> dict[str, Any]:
                 "oversized", f"{exc}\nAccepting cannot get past this: remove the file(s), or ignore them in the root's .gitignore."
             ) from exc
         run.approve(trees, by="user")
+        # The person moved the run on: a question Claude asked no longer holds it.
+        run.answered()
         workspace.remember_heads(run.roots)
         run.save()
         # What Claude is told when the user accepted from a dialog in the middle of its turn: the
@@ -469,6 +492,8 @@ def cmd_next_action(paths: RunPaths, _args: Mapping[str, Any]) -> dict[str, Any]
 COMMANDS: Final[Mapping[str, Command]] = {
     "init": cmd_init,
     "resume": cmd_resume,
+    "ask-user": cmd_ask_user,
+    "answered": cmd_answered,
     "set-phases": cmd_set_phases,
     "root-add": cmd_root_add,
     "root-baseline": cmd_root_baseline,

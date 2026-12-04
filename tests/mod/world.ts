@@ -155,6 +155,8 @@ export type World = {
 
 export type WorldOptions = {
   engine: Script
+  /** Drop every submitted prompt, as a hook beneath the mod would. */
+  dropPrompts?: boolean
   /** Files the mod reads. */
   files?: Record<string, string>
   /** What the user picks at each question, in order; a missing answer dismisses it. */
@@ -356,6 +358,7 @@ export function world(on: On, options: WorldOptions): World {
     })
   }
   on('prompt.submit', (_, e) => {
+    if (options.dropPrompts === true) return { drop: 'dropped beneath the mod' }
     state.submitted.push(e.text)
     return { text: e.text }
   })

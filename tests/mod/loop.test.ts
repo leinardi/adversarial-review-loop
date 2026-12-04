@@ -43,7 +43,7 @@ function fileTools(on: On): void {
 test('every session gets the four tools, each with a schema', async ($, on) => {
   const w = world(on, { engine: {} })
   await start($)
-  expect(w.registered.tools.map(spec => spec.name)).toEqual(['set_phases', 'add_root', 'review'])
+  expect(w.registered.tools.map(spec => spec.name)).toEqual(['set_phases', 'add_root', 'ask_user', 'review'])
   for (const spec of w.registered.tools) {
     expect(typeof spec.description).toBe('string')
     expect(spec.inputSchema).toEqual(expect.objectContaining({ type: 'object' }))
@@ -301,6 +301,85 @@ test('a turn the engine says to yield on is not continued', async ($, on) => {
   await turnEnds($)
   expect(w.commands()).toContain('next-action')
   expect(w.submitted).toEqual([])
+})
+
+// --------------------------------------------------------------------------
+// Holding for the person (ask_user)
+// --------------------------------------------------------------------------
+
+// Stamped as the scripted state file stats (`1:1`): a message re-reads no run it already drew.
+const ASKED = { ok: true, run: summary({ asked_user: 'pick a token set', state_stamp: '1:1' }) }
+
+/** A prompt the person typed, as the engine raises it. */
+function personTypes($: Engine, text = 'use the design tokens'): Promise<unknown> {
+  return $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } } as never)
+}
+
+test('ask_user holds the run on the question and tells Claude to end its turn', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED } })
+  await start($)
+  const text = await callTool($, 'ask_user', { question: ' pick a token set ' })
+  expect(w.calls.find(call => call.args[0] === 'ask-user')?.args).toEqual(['ask-user', '--question=pick a token set'])
+  expect(text).toContain('End your turn now')
+  expect(w.notified.some(line => line.includes('pick a token set'))).toBe(true)
+})
+
+test('ask_user with no question asks the engine nothing', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS } })
+  await start($)
+  expect(await callTool($, 'ask_user', { question: '  ' })).toContain('needs the question')
+  expect(w.commands()).not.toContain('ask-user')
+})
+
+test("the person's next message answers the question Claude held the run on", async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) } } })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+  // Answered once: the next message asks the engine nothing.
+  await personTypes($)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+})
+
+test('a message typed during a turn answers when the next turn starts, never at Enter', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  // Typed over the turn that is about to ask: at Enter there is nothing to answer yet.
+  await $.prompt.submit({ text: 'use the design tokens', wait: false, origin: { kind: 'composer' }, turnId: 't1' } as never)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  expect(w.commands()).not.toContain('answered')
+  // Only the person's own message: the loop submitted nothing of its own.
+  expect(w.submitted).toEqual(['use the design tokens'])
+  // The queued message starts the next turn: Claude reads it now.
+  await $.turn.start({ turnId: 't2' } as never)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+})
+
+test('a message another hook dropped answers nothing', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) } }, dropPrompts: true })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  expect(w.commands()).not.toContain('answered')
+})
+
+test("with no question asked, the person's message asks the engine nothing", async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'next-action': CONTINUE } })
+  await start($)
+  await personTypes($)
+  expect(w.commands()).not.toContain('answered')
+})
+
+test("the loop's own prompt and a slash command never answer the question", async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, 'next-action': CONTINUE } })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await $.prompt.submit({ text: 'continue', wait: false, origin: { kind: 'plugin' } } as never)
+  await $.prompt.submit({ text: '/arl-status', wait: false, origin: { kind: 'composer' }, command: { name: 'arl-status' } } as never)
+  expect(w.commands()).not.toContain('answered')
 })
 
 test('an interrupted or failed turn hands control back without asking the engine', async ($, on) => {

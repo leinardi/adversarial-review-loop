@@ -4,7 +4,7 @@
 
 ```text
 hooks/mod.ts (Claude Code mod: orchestrator, UI)    scripts/arl/ (engine: Python CLI, JSON in and out)
-  tools     set_phases, add_root, review              run state in <launch>/.arl/state.json, one lock
+  tools     set_phases, add_root, review, ask_user    run state in <launch>/.arl/state.json, one lock
   agent     adversarial-review-loop:reviewer          workspace roots, git and shadow snapshots
   commands  /arl-implement ... /arl-remove-root       the bundle, prompt composition, review skills
   hooks     tool.call, tool.check, turn.complete,     contract parsing and the recomputed verdict
@@ -48,6 +48,11 @@ and asks the person when the engine says the run waits for them.
   end.
 - **Continuation.** After a main-loop turn that ended with an answer, the mod asks `next-action`;
   on `continue` it submits the engine's prompt (after compacting, when `auto_compact` is due).
+- **Holding for the person.** `ask_user` (`ask-user`) records Claude's question, and `next-action`
+  yields on it, so a turn that ends on a question is not answered by the next prompt. A message
+  the person sends (a `prompt.submit` from the composer, a phone or the SDK host, never a command)
+  clears it (`answered`) once it entered: at once when the session was idle, and when the next turn
+  starts for one typed during a turn. `/arl-resume`, `/arl-accept` and `/arl-finish` clear it too.
 
 ## The engine
 

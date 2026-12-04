@@ -44,6 +44,7 @@ test('the band says what the run waits on, and how to go on', () => {
   expect(bandLine(run({ waiting: { kind: 'stall' } }), '')).toContain('waits for you (stall): /arl-resume, /arl-accept or /arl-stop')
   expect(bandLine(run({ roots: [{ alias: 'web', path: '/w', kind: 'dir', baseline: 'unknown', candidates: [] }] }), '')).toContain('needs a baseline for web')
   expect(bandLine(run({ pending_review: true }), '')).toContain('a review is pending')
+  expect(bandLine(run({ asked_user: 'pick a token set' }), '')).toContain('waits for your answer: pick a token set')
 })
 
 test('the pane without a run says how to start one', () => {

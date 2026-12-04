@@ -161,6 +161,38 @@ def test_phases_are_replaced_freely_until_one_is_approved(ws: Path, engine: Engi
     assert replanned["run"]["phase"] == 2
 
 
+def test_ask_user_holds_the_loop_and_answered_releases_it(ws: Path, engine: Engine) -> None:
+    started(engine, ws)
+    engine(ws, "set-phases", stdin='["a", "b"]')
+    assert engine(ws, "next-action")["action"] == "continue"
+    engine(ws, "accept")
+    asked = engine(ws, "ask-user", "--question=pick a token set")
+    assert asked["run"]["asked_user"] == "pick a token set"
+    assert engine(ws, "next-action")["reason"] == "asked-user"
+
+    assert engine(ws, "answered")["cleared"] is True
+    stamp = state.state_stamp(state.run_paths(ws).state_file)
+    assert engine(ws, "answered")["cleared"] is False
+    assert state.state_stamp(state.run_paths(ws).state_file) == stamp, "nothing asked: nothing saved"
+    assert engine(ws, "next-action")["action"] == "continue"
+
+
+def test_accept_clears_a_question_claude_asked(ws: Path, engine: Engine) -> None:
+    started(engine, ws)
+    engine(ws, "set-phases", stdin='["a", "b"]')
+    engine(ws, "ask-user", "--question=pick one")
+    assert engine(ws, "accept")["run"]["asked_user"] is None
+
+
+def test_ask_user_needs_a_question(ws: Path, engine: Engine) -> None:
+    started(engine, ws)
+    assert engine(ws, "ask-user", "--question=  ")["code"] == "bad-question"
+
+
+def test_answered_with_no_run_answers_nothing_cleared(ws: Path, engine: Engine) -> None:
+    assert engine(ws, "answered") == {"ok": True, "cleared": False}
+
+
 def test_a_replan_that_sends_the_whole_plan_again_is_refused_and_changes_nothing(ws: Path, engine: Engine) -> None:
     """**Fails on the old code**, which kept the approved phase and appended the list after it: the
     approved phase came twice, and was due for review again (seen in a gx52 run)."""
