@@ -101,7 +101,8 @@ export const register: Register = on => {
     session.id = await $.session.id()
     // A reload starts the session's hooks again: what an earlier session wrote is not this one's.
     resetWrites()
-    // Nor what the person typed or answered there.
+    // Nor what the person typed or answered there (`/clear`, which raises no session.start, is
+    // caught by its new session id: `answerQueued`).
     resetAnswers()
     // A model checked by an earlier session is checked again: access can change between sessions.
     resetCheckedModels()

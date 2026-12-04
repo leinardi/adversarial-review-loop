@@ -524,13 +524,20 @@ const MAX_QUEUED = 8
  */
 export async function answerAtNextTurn($: EngineInterface, text: string): Promise<void> {
   if (!(await hasRun($))) return
+  const id = await $.session.id()
+  if (id !== queuedIn) resetAnswers()
+  queuedIn = id
   queued.push(text)
   if (queued.length > MAX_QUEUED) queued.splice(0, queued.length - MAX_QUEUED)
 }
 
+/** The session the queued messages were typed in: `/clear` starts another without a `session.start`. */
+let queuedIn = ''
+
 /** A new session (a reload, `/clear`): what the last one was typed or owed is not this one's. */
 export function resetAnswers(): void {
   queued.length = 0
+  queuedIn = ''
   unacknowledged = false
 }
 
@@ -544,6 +551,8 @@ export function resetAnswers(): void {
 export async function answerQueued($: EngineInterface, text: string): Promise<void> {
   // The whole message, never a part: a notification that happens to contain a short reply ("1")
   // did not read it.
+  // Measured (STEP0 I2): `/clear` fires no `session.start`, only a new session id at the next turn.
+  if (queuedIn !== '' && (await $.session.id()) !== queuedIn) resetAnswers()
   const at = queued.indexOf(text)
   if (at >= 0) queued.splice(at, 1)
   if (at >= 0 || unacknowledged) await answered($)

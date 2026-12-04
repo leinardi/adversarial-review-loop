@@ -385,6 +385,18 @@ test('a new question drops an answer still owed to the one it replaces', async (
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
+test('a message typed before /clear answers nothing after it, though no session.start ran', async ($, on) => {
+  let id = 'session-1'
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) } }, sessionId: () => id })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await $.prompt.submit({ text: 'use the design tokens', wait: false, origin: { kind: 'composer' }, turnId: 't1' } as never)
+  id = 'session-2'
+  await $.turn.start({ turnId: 't2', text: 'use the design tokens' } as never)
+  expect(w.commands()).not.toContain('answered')
+})
+
 test('an answer the engine failed to take is tried again before the turn end continues the run', async ($, on) => {
   let tries = 0
   const w = world(on, {
