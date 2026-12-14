@@ -290,7 +290,8 @@ def next_turn(run: RunState, cfg: config.Config, verdict: str) -> str:
         # summarised away mid-work, so the compaction never comes.
         return (
             f"\nCommit each changed git repository by its own conventions{repositories(run)}, then end your turn without starting the "
-            "next stage: the loop compacts the conversation and prompts it.\n"
+            "next stage, on a statement, not a question: the loop compacts the conversation and prompts it, but a turn that "
+            "ends on a question waits for the user.\n"
         )
     return ""
 

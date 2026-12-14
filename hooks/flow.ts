@@ -473,12 +473,175 @@ export async function setPhases($: EngineInterface, input: Record<string, unknow
 export async function askUser($: EngineInterface, input: Record<string, unknown>): Promise<string> {
   const question = typeof input.question === 'string' ? input.question.trim() : ''
   if (question === '') return 'ask_user needs the question, in a few words.'
-  const answer = await run($, ['ask-user', `--question=${question}`])
+  const answer = await hold($, question)
   if (!answer.ok) return refused(answer)
+  return "The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn. Their reply releases the hold: a later turn you end on another question needs ask_user again."
+}
+
+/** Record `question` as the one the run holds for, and tell the person. */
+async function hold($: EngineInterface, question: string): Promise<Answer> {
+  const answer = await run($, ['ask-user', `--question=${question}`])
+  if (!answer.ok) return answer
   // The new question replaces the held one: an answer still owed to that one must not clear it.
   unacknowledged = false
   void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
-  return 'The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn.'
+  return answer
+}
+
+/** How much of a question the run keeps and the band shows. */
+const MAX_QUESTION = 200
+
+/** What may close a sentence after its mark: emphasis, a bracket, a quote, a code span's tick. */
+const CLOSERS = '[*_)"\'”’»\x60]*'
+
+/** A sentence that asks: it ends on a question mark (or ?! and ??), before what may close it. */
+const ASKS = new RegExp('[?？][!?？]*' + CLOSERS + '$')
+
+/** One sentence of the answer: its offsets, whether it is in a list item, and which block holds it. */
+type Sentence = { start: number; end: number; item: boolean; block: number }
+
+/** A line that starts a list item. */
+const LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/
+
+/** A sentence ends at its mark only before a space or the end: 4.2.1, foo.ts and a URL end none. */
+const SENTENCE = new RegExp('\\S[\\s\\S]*?(?:[.!?？]' + CLOSERS + '(?=\\s|$)|(?=\\s*$))', 'g')
+
+/** The fence and the tick of Markdown code. */
+const TICK = '\x60'
+const FENCED = new RegExp(TICK.repeat(3) + '[\\s\\S]*?(?:' + TICK.repeat(3) + '|$)', 'g')
+const SPAN = new RegExp(TICK + '([^' + TICK + '\\n]*)' + TICK, 'g')
+
+/**
+ * The answer with what is not Claude's own prose blanked, each character kept in place so offsets
+ * still point into the answer: code blocks become spaces, a code span keeps its ticks and a
+ * question mark that ends it, a double-quoted span keeps only its quotes.
+ */
+function masked(answer: string): string {
+  return answer
+    .replace(FENCED, block => block.replace(/[^\n]/g, ' '))
+    .replace(SPAN, (_, body: string) => {
+      const asks = /[?？]*$/.exec(body)?.[0] ?? ''
+      return TICK + 'x'.repeat(body.length - asks.length) + asks + TICK
+    })
+    .replace(/"[^"\n]*"|“[^”\n]*”/g, quoted => quoted[0] + 'x'.repeat(quoted.length - 2) + quoted.slice(-1))
+}
+
+/** The sentences of a masked answer, in order: each list item is a block of its own. */
+function sentences(text: string): Sentence[] {
+  const found: Sentence[] = []
+  let count = 0
+  for (const paragraph of text.matchAll(/\S[\s\S]*?(?=\n[ \t]*\n|\s*$)/g)) {
+    // A paragraph's blocks: each list item, and the prose between them.
+    const blocks: { start: number; end: number; item: boolean }[] = []
+    let at = paragraph.index
+    for (const line of paragraph[0].split('\n')) {
+      const item = LIST_ITEM.test(line)
+      const last = blocks.at(-1)
+      if (last === undefined || item) blocks.push({ start: at, end: at + line.length, item })
+      else last.end = at + line.length
+      at += line.length + 1
+    }
+    for (const block of blocks) {
+      count++
+      for (const sentence of text.slice(block.start, block.end).matchAll(SENTENCE)) {
+        const start = block.start + sentence.index
+        if (sentence[0] !== '') found.push({ start, end: start + sentence[0].length, item: block.item, block: count })
+      }
+    }
+  }
+  return found
+}
+
+/** A question put to the person: what Claude should do, or which they choose. */
+const ADDRESSED =
+  /^\W*(?:shall|should)\b|\b(?:shall|should|can|could|may|must|would|will|do)\s+(?:i|we)\b|\b(?:do|does|would|could|can|will|did|are)\s+you\b|\byou(?:'d| want| prefer)\b|\bwant me\b|\blet's\b|\b(?:ok|okay|fine|alright|proceed|go ahead|go on|prefer|your call|or)\b/i
+
+/** A question followed by a list of options asks the person to choose when it names a choice. */
+const CHOICE = /\b(?:which|or|prefer|choose|pick)\b/i
+
+/**
+ * A sentence that answers the question before it: Claude asked itself. Only a bare answer ("No,
+ * all tests pass."), never "No rush" or an option the person may pick ("- Yes: keep it").
+ */
+const ANSWERED = /^\W*(?:(?:yes|no|nope|not really)[,.:;!—–-]|because\b)/i
+
+/** A sentence whose question mark ends a code span (Rust's `?`, TypeScript's `name?`): asks only when put to the person. */
+const CODE_ASKS = new RegExp('[?？]+' + TICK + '[*_)"\'”’»]*$')
+
+/** How many closing sentences, and how many sentences in all, may follow a question to the person. */
+const MAX_CLOSERS = 2
+/** How much of the end of an answer is read for its question. */
+const MAX_SCANNED = 8_000
+const MAX_TAIL = 20
+
+/**
+ * The question a turn's answer ends on, or undefined, as Claude wrote it. Outside code and quotes,
+ * either the answer's last sentence asks, or a question put to the person comes shortly before
+ * the end: followed only by its options (a list) and at most two closing sentences ("Shall I go
+ * ahead? Step 3 changes main, so I'm asking first.", or "Which do you prefer?" then "Let me know
+ * and I will continue."). A question Claude answers itself ("Did I break anything? No, all tests
+ * pass.") or one not put to the person ("Why did round 1 block? The fixture leaked.") holds
+ * nothing unless it is the very last sentence.
+ */
+export function trailingQuestion(whole: string): string | undefined {
+  // Only the end matters, and a long answer's start would only cost time.
+  const answer = whole.slice(-MAX_SCANNED)
+  const text = masked(answer)
+  const all = sentences(text)
+  const said = (sentence: Sentence): string => text.slice(sentence.start, sentence.end)
+  const asks = (sentence: Sentence): boolean => {
+    const words = said(sentence)
+    return ASKS.test(words) && (!CODE_ASKS.test(words) || ADDRESSED.test(words))
+  }
+  let question = all.at(-1)
+  if (question !== undefined && !asks(question)) {
+    question = undefined
+    let closers = 0
+    for (let at = all.length - 2; at >= 0 && at >= all.length - 1 - MAX_TAIL; at--) {
+      const after = all[at + 1]
+      const sentence = all[at]
+      if (after === undefined || sentence === undefined) break
+      if (!after.item && ++closers > MAX_CLOSERS) break
+      const words = said(sentence)
+      if (!asks(sentence) || (!after.item && ANSWERED.test(said(after)))) continue
+      // A list item that is a question and ends its item is one of the person's questions.
+      const listed = sentence.item && after.block !== sentence.block
+      if (sentence.item && !listed) continue
+      if (listed || ADDRESSED.test(words) || (after.item && CHOICE.test(words))) {
+        question = sentence
+        break
+      }
+    }
+  }
+  if (question === undefined) return undefined
+  const shown = answer
+    .slice(question.start, question.end)
+    .replace(/^[\s>*_#-]*(?:\d+[.)]\s*)?/, '')
+    .replace(/[*_]+$/, '')
+    .replace(/\*\*|__/g, '')
+    .trim()
+  if (shown.replace(/[?？!\x60]/g, '') === '') return undefined
+  return shown.length > MAX_QUESTION ? shown.slice(0, MAX_QUESTION - 1) + '…' : shown
+}
+
+/**
+ * At the end of a main turn: one that ended on a question to the person holds the run on it, as
+ * `ask_user` would have. Claude forgets the tool most often on a follow-up, once the person's
+ * reply released its first question, and the loop's prompt then answered in their place. Answers
+ * whether the turn ended on a question: then the run is not continued, even when the hold could
+ * not be recorded, since continuing would answer it.
+ */
+export async function holdOnQuestion($: EngineInterface, answer: string): Promise<boolean> {
+  const question = trailingQuestion(answer)
+  if (question === undefined) return false
+  try {
+    if (!(await hasRun($)) || asked) return true
+    const held = await hold($, question)
+    if (!held.ok) $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${held.error ?? held.code ?? 'refused'}): the loop waits for your reply.`)
+  } catch (error) {
+    $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${String(error)}): the loop waits for your reply.`)
+  }
+  return true
 }
 
 /**

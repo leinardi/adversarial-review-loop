@@ -721,10 +721,13 @@ def repositories(run: RunState) -> str:
 
 
 #: How Claude holds the loop for the user: without it, a turn that ends on a question after the run
-#: moved (an approval in that same turn) is answered by the next prompt, not by the user.
+#: moved (an approval since the last prompt) is answered by the next prompt, not by the user. The mod
+#: also holds a turn that ends on a question, but only one it recognises by its `?`.
 ASK_USER: Final = (
     "If you need the user's decision or input before going on, call ask_user, then end your turn with your "
-    "questions: the loop prompts you no further until the user answers."
+    "questions: the loop prompts you no further until the user answers. Their reply releases the hold, so a later turn you "
+    "end on another question needs ask_user again. A turn you end on a question waits for the user too, so end on a "
+    "statement when you do not need them."
 )
 
 

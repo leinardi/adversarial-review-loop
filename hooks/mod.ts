@@ -23,7 +23,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { asOf, COMMANDS, openPane, registerCommands, runCommand, showNow } from './commands'
 import { engine } from './engine'
-import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
+import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, holdOnQuestion, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
 import { countStep, deliver, registerReviewer, resetCheckedModels, REVIEWER, reviewerDecision, runHandback, runSubagentCall } from './reviewer'
 import { TOOLS, type ToolName } from './text'
 import { pane, registerUi, showBusy } from './ui'
@@ -204,7 +204,8 @@ export const register: Register = on => {
     // An interrupted or failed turn hands control back to the person.
     if (e.agentId === undefined && e.reason === 'answer') {
       await retryAnswered($).catch(() => undefined)
-      await continueRun($)
+      // A turn that ended on a question waits for the person, whether or not Claude held the loop.
+      if (!(await holdOnQuestion($, e.answer))) await continueRun($)
     }
     return done
   })

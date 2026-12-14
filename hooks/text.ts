@@ -70,7 +70,7 @@ export const TOOLS = {
   },
   ask_user: {
     description:
-      "Hold the adversarial-review-loop for the user's answer. Call it whenever you are about to end your turn on a question or a decision only the user can make (a choice the plan leaves open, an approval you need, several options to pick from), then end your turn with your questions. Without it the loop prompts you on at the end of your turn whenever the run moved (an approval in that turn), and your questions go unanswered. The loop prompts you again only after the user replies.",
+      "Hold the adversarial-review-loop for the user's answer. Call it whenever you are about to end your turn on a question or a decision only the user can make (a choice the plan leaves open, an approval you need, several options to pick from), then end your turn with your questions. The user's reply releases the hold, so a follow-up question in a later turn needs ask_user again. A turn you end on a question waits for the user too: end on a statement when you do not need them. Without it the loop prompts you on at the end of your turn whenever the run moved (an approval since its last prompt), and its prompt answers your questions in the user's place.",
     inputSchema: {
       type: 'object',
       properties: {
