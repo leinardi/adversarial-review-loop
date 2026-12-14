@@ -36,6 +36,8 @@ export type RunView = {
   waiting: { kind: string; detail?: string; switch?: { which: string; word: string } } | null
   /** What Claude asked the user (`ask_user`), while the loop holds for their answer. */
   asked_user?: string | null
+  /** Which hold that question is: an answer names the one it answers (`answered --hold-id`). */
+  asked_user_id?: string | null
   /** Which save of the state file this summary was read from (`state.state_stamp`). */
   state_stamp?: string
   roots: { alias: string; path: string; kind: string; baseline: string; candidates: Candidate[]; suggested?: string }[]

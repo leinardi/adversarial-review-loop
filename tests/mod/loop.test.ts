@@ -21,6 +21,7 @@
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
+import { trailingQuestion } from '../../hooks/flow'
 import { callTool, HOME, LAUNCH, start, summary, world } from './world'
 
 const STATUS = { ok: true, run: summary() }
@@ -459,6 +460,122 @@ test("the loop's own prompt and a slash command never answer the question", asyn
   await $.prompt.submit({ text: 'continue', wait: false, origin: { kind: 'plugin' } } as never)
   await $.prompt.submit({ text: '/arl-status', wait: false, origin: { kind: 'composer' }, command: { name: 'arl-status' } } as never)
   expect(w.commands()).not.toContain('answered')
+})
+
+test('a turn that ends on a question holds the run on it instead of continuing', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, 'next-action': CONTINUE } })
+  await start($)
+  await turnEnds($, { answer: 'Phase 8 is in PR #125.\n\nShall I go ahead with all five steps? Step 3 changes `main`, so I am asking first.' })
+  expect(w.calls.find(call => call.args[0] === 'ask-user')?.args).toEqual(['ask-user', '--question=Shall I go ahead with all five steps?', '--keep'])
+  expect(w.commands()).not.toContain('next-action')
+  expect(w.submitted).toEqual([])
+  expect(w.notified.some(line => line.includes('Shall I go ahead'))).toBe(true)
+})
+
+test('a follow-up question after the person answered the first holds the run again', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': CONTINUE } })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($, { answer: 'Which token set should I use?' })
+  await personTypes($)
+  expect(w.commands()).toContain('answered')
+  await turnEnds($, { answer: 'The design tokens work. Should I drop the old ones too?' })
+  expect(w.calls.filter(call => call.args[0] === 'ask-user').map(call => call.args.slice(1))).toEqual([
+    ['--question=pick a token set'],
+    ['--question=Which token set should I use?', '--keep'],
+    ['--question=Should I drop the old ones too?', '--keep'],
+  ])
+  expect(w.commands()).not.toContain('next-action')
+})
+
+test('a turn the run already holds for keeps that hold, as the engine decides under its lock', async ($, on) => {
+  const w = world(on, {
+    engine: { status: STATUS, 'ask-user': (call: { args: readonly string[] }) => (call.args.includes('--keep') ? { ...ASKED, held: false } : { ...ASKED, held: true }), 'next-action': CONTINUE },
+  })
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  // Asked of the engine even though this session read a hold: another session may have released it.
+  await turnEnds($, { answer: 'Which token set should I use?' })
+  expect(w.calls.filter(call => call.args[0] === 'ask-user').map(call => call.args.slice(1))).toEqual([['--question=pick a token set'], ['--question=Which token set should I use?', '--keep']])
+  expect(w.notified.filter(line => line.includes('Claude asks you'))).toHaveLength(1)
+  expect(w.submitted).toEqual([])
+})
+
+test('an answer retried late answers only its own hold, not one another session asked since in the same words', async ($, on) => {
+  const options = {
+    engine: {
+      status: { ok: true, run: summary({ asked_user: 'pick a token set', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'ask-user': { ok: true, held: true, run: summary({ asked_user: 'pick a token set', asked_user_id: 'h1', state_stamp: '1:1' }) },
+      answered: { ok: false, code: 'busy', error: 'locked' },
+      'next-action': CONTINUE,
+    },
+  } as Parameters<typeof world>[1]
+  const w = world(on, options)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  // Another session took that answer and asked anew, in the same words.
+  options.stateMtime = 2
+  await turnEnds($)
+  expect(w.calls.filter(call => call.args[0] === 'answered').map(call => call.args[1])).toEqual(['--hold-id=h1', '--hold-id=h1'])
+})
+
+test("a fresh reply answers the hold the person sees, not the one a failed reply owed", async ($, on) => {
+  const options = {
+    engine: {
+      status: { ok: true, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'ask-user': { ok: true, held: true, run: summary({ asked_user: 'pick a token set', asked_user_id: 'h1', state_stamp: '1:1' }) },
+      answered: { ok: false, code: 'busy', error: 'locked' },
+    },
+  } as Parameters<typeof world>[1]
+  const w = world(on, options)
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await personTypes($)
+  // Another session asked anew, and a turn drew it before the person replied to it.
+  options.stateMtime = 2
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await turnEnds($)
+  await personTypes($, 'the large one')
+  expect(w.calls.filter(call => call.args[0] === 'answered').map(call => call.args[1]).at(-1)).toBe('--hold-id=h2')
+})
+
+test('a question the run could not hold for still keeps the turn from being continued', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': { ok: false, code: 'busy', error: 'locked' }, 'next-action': CONTINUE } })
+  await start($)
+  await turnEnds($, { answer: 'Merge now?' })
+  expect(w.commands()).toContain('ask-user')
+  expect(w.commands()).not.toContain('next-action')
+  expect(w.logged.some(line => line.includes('could not hold'))).toBe(true)
+})
+
+test('a turn that ends on no question continues the run', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'next-action': CONTINUE } })
+  await start($)
+  await turnEnds($, { answer: 'Why did it fail? The index was stale.\n\nFixed it and committed.' })
+  expect(w.commands()).not.toContain('ask-user')
+  await turnEnds($, { answer: 'Phase 2 approved. Why did round 1 block? The fixture leaked HOME, now fixed.' })
+  expect(w.commands()).not.toContain('ask-user')
+  await turnEnds($, { answer: 'Done.\n\n```rust\nlet x = parse(s)?;\nlet y = ok?\n```\n\nSee https://example.com/?q=1 and `a?`.' })
+  expect(w.commands()).not.toContain('ask-user')
+  expect(w.commands().filter(command => command === 'next-action')).toHaveLength(3)
+})
+
+test('with no run here, a question asks the engine for no hold', async ($, on) => {
+  const w = world(on, { engine: {} })
+  await start($)
+  await turnEnds($, { answer: 'Shall I go on?' })
+  expect(w.commands()).not.toContain('ask-user')
+})
+
+test('only a question that ends the answer, or one put to the person just before its close, is held', () => {
+  const cases: [string, string | undefined][] = [["Phase 8 is in PR #125.\n\nShall I go ahead with all five steps? Step 3 changes `main`, so I am asking first.","Shall I go ahead with all five steps?"],["Phase 2 approved. Why did round 1 block? The fixture leaked HOME, now fixed.",undefined],["Ready? Yes: phase 3 is approved and committed.",undefined],["Summary:\n- Flaky test? Race in setup, fixed.\n- Phase 3 approved.",undefined],["The reviewer asked \"is this thread-safe?\" and I rejected r1.3 with a note.",undefined],["Should I bump to 4.2.1?","Should I bump to 4.2.1?"],["Should I update foo.ts too?","Should I update foo.ts too?"],["Which do you prefer?\n\nLet me know and I will continue.","Which do you prefer?"],["Should I proceed?!","Should I proceed?!"],["Questions:\n1. Keep Go?\n2. **Drop the old cask?**","Drop the old cask?"],["Done.\n\n```rust\nlet x = parse(s)?;\n```\n\nSee https://example.com/?q=1 and `a?`.",undefined],["Why did it fail? The index was stale.\n\nFixed it and committed.",undefined],["Merge now?","Merge now?"],["Should I bump `version` in `pyproject.toml`?","Should I bump `version` in `pyproject.toml`?"],["Should I name it \"fooBar\"?","Should I name it \"fooBar\"?"],["Can I delete `foo?`","Can I delete `foo?`"],["Did I break anything? No, all tests pass.",undefined],["Why did we change the index? Because snapshots leaked.",undefined],["Which approach do you prefer?\n1. Option A\n2. Option B","Which approach do you prefer?"],["Which approach do you prefer?\n\n1. **A**: simpler. Slower.\n2. **B**: faster. More code.","Which approach do you prefer?"],["Which option?\n\n- A\n- B\n\nI'd recommend A.","Which option?"],["Should I go on? I'll wait for your call. Thanks.","Should I go on?"],["What changed?\n\n- the index\n- the cache\n\nPhase 3 is approved.",undefined],["Should I go on? Phase 3 is approved. The tests pass. Everything is committed.",undefined],["Questions:\n- Should the cache be per session?\n- Should I keep the old flag?\n\nLet me know and I'll continue.","Should I keep the old flag?"],["Before phase 3, two questions:\n\n1. Should the cache be per session?\n2. Keep the old flag?\n\nOnce you answer I'll continue.","Keep the old flag?"],["Should I keep the old flag?\n- Yes: keep it\n- No: drop it","Should I keep the old flag?"],["Which do you prefer?\n\n- No cache: simpler\n- Cache: faster\n\nI'd go with the cache.","Which do you prefer?"],["Want me to proceed with phase 3? No rush, I'll wait.","Want me to proceed with phase 3?"],["Done:\n- replaced unwrap with `?`",undefined],["Done:\n- made the field optional: `name?`",undefined],["**Question:** Which approach?","Question: Which approach?"],["````md\n```\ninner\n```\n````\n\nShould I proceed?","Should I proceed?"],["~~~\nShould I? not prose\n~~~\n\nDone.",undefined],["Here is what you asked:\n\n> Should I proceed?",undefined],["Which option works for you? Let me know.","Which option works for you?"],["Example:\n\n    ```text\n    Should I proceed?\n    ```",undefined],["Example:\n\n    Should I proceed?\n\nShould I run it now?","Should I run it now?"],["1. Run the build.\n\n    Should I also tag it?","Should I also tag it?"],["```\n    ```\n```\n\nShould I proceed?","Should I proceed?"],["1. Install it:\n\n    ```bash\n    make install?\n    ```\n\nShould I run it now?","Should I run it now?"],["  ```\n    ```\n  ```\n\nShould I proceed?","Should I proceed?"],["Example: ``ready?``",undefined],["Should I keep ``a`b``?","Should I keep ``a`b``?"],["The log says ‘Proceed?’",undefined],["The log says 'Proceed?'",undefined],["Should I keep the cache's old key?","Should I keep the cache's old key?"]]
+  // A long run of spaces on one line, read in time: only the answer's end is scanned.
+  cases.push([`a${' '.repeat(60_000)}b. Merge now?`, 'Merge now?'])
+  // A fence opened before the part scanned still masks the code it holds.
+  cases.push([`\x60\x60\x60\n${'x\n'.repeat(5_000)}\x60\x60\x60\n\nShould I proceed?`, 'Should I proceed?'])
+  for (const [answer, question] of cases) expect([answer, trailingQuestion(answer)]).toEqual([answer, question])
 })
 
 test('an interrupted or failed turn hands control back without asking the engine', async ($, on) => {

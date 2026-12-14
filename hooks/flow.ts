@@ -53,8 +53,9 @@ let closedAt: number | undefined
  */
 let worked = false
 
-/** Whether the run last read holds for a question Claude asked the user (`ask_user`). */
+/** Whether the run last read holds for a question Claude asked the user (`ask_user`), and which. */
 let asked = false
+let heldId: string | undefined
 
 /** Remember the run an answer describes, and show it. */
 export async function track($: EngineInterface, answer: Answer): Promise<void> {
@@ -62,6 +63,7 @@ export async function track($: EngineInterface, answer: Answer): Promise<void> {
   if (run === undefined) return
   roots = run !== null && (run.status === 'active' || run.status === 'paused') ? run.roots.map(root => root.path) : null
   asked = typeof run?.asked_user === 'string'
+  heldId = asked ? (run?.asked_user_id ?? '') : undefined
   // What the person sees must never stop the loop. The save drawn is the one the engine read,
   // never a stat taken after, and only once it is drawn: a newer save in between, or a draw that
   // failed, still reads as unseen (`refreshIfChanged`).
@@ -473,12 +475,240 @@ export async function setPhases($: EngineInterface, input: Record<string, unknow
 export async function askUser($: EngineInterface, input: Record<string, unknown>): Promise<string> {
   const question = typeof input.question === 'string' ? input.question.trim() : ''
   if (question === '') return 'ask_user needs the question, in a few words.'
-  const answer = await run($, ['ask-user', `--question=${question}`])
+  const answer = await hold($, question)
   if (!answer.ok) return refused(answer)
-  // The new question replaces the held one: an answer still owed to that one must not clear it.
+  return "The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn. Their reply releases the hold: a later turn you end on another question needs ask_user again."
+}
+
+/**
+ * Record `question` as the one the run holds for, and tell the person. With `keep`, a question
+ * the run already holds stays: the engine decides under its lock, not on what this session read.
+ */
+async function hold($: EngineInterface, question: string, keep = false): Promise<Answer> {
+  const answer = await run($, ['ask-user', `--question=${question}`, ...(keep ? ['--keep'] : [])])
+  if (!answer.ok || answer.held === false) return answer
+  // The new question replaces the held one: an answer still owed to that one has nothing to do.
   unacknowledged = false
+  owedFor = undefined
   void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
-  return 'The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn.'
+  return answer
+}
+
+/** How much of a question the run keeps and the band shows. */
+const MAX_QUESTION = 200
+
+/** What may close a sentence after its mark: emphasis, a bracket, a quote, a code span's tick. */
+const CLOSERS = '[*_)"\'”’»\x60]*'
+
+/** A sentence that asks: it ends on a question mark (or ?! and ??), before what may close it. */
+const ASKS = new RegExp('[?？][!?？]*' + CLOSERS + '$')
+
+/** One sentence of the answer: its offsets, whether it is in a list item, and which block holds it. */
+type Sentence = { start: number; end: number; item: boolean; block: number }
+
+/** A line that starts a list item. */
+const LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/
+
+/** A sentence ends at its mark only before a space or the end: 4.2.1, foo.ts and a URL end none. */
+const SENTENCE = new RegExp('\\S[\\s\\S]*?(?:[.!?？]' + CLOSERS + '(?=\\s|$)|(?=\\s*$))', 'g')
+
+/** A code span's tick. */
+const TICK = '\x60'
+/** A code span: a run of ticks, its text, and a run of as many, on one line. */
+const SPAN = new RegExp('(?<!' + TICK + ')(' + TICK + '+)(?!' + TICK + ')([^\\n]*?[^' + TICK + '\\n])\\1(?!' + TICK + ')', 'g')
+
+/** A quoted span: double quotes, curly single quotes, or straight ones that are no apostrophe. */
+const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu
+
+/** A line that opens or closes a fenced code block: its marker run, and what follows it. */
+const FENCE = /^[ \t]*(\x60{3,}|~{3,})(.*)$/
+
+/** How far a line is indented, a tab counting as four. */
+function indentOf(line: string): number {
+  return (/^[ \t]*/.exec(line)?.[0] ?? '').replace(/\t/g, '    ').length
+}
+
+/** A line indented as code: four spaces or a tab. */
+const INDENTED = /^(?: {4}|\t)/
+
+/** A blockquote line: what Claude quotes, not what it asks. */
+const QUOTE_LINE = /^ {0,3}>/
+
+/**
+ * The answer with what is not Claude's own prose blanked, each character kept in place so offsets
+ * still point into the answer: fenced code blocks (closed only by a fence of the same marker, at
+ * least as long, with nothing after it), indented code blocks and blockquotes become spaces, a
+ * code span keeps its ticks and a question mark that ends it, a double-quoted span keeps only its
+ * quotes. An indented line is code only after a blank line and outside a list, whose indented
+ * lines are its items' own text.
+ */
+function masked(answer: string): string {
+  const blank = (line: string): string => ' '.repeat(line.length)
+  let open: string | undefined
+  let openIndent = 0
+  let openedInList = false
+  let code = false
+  let inList = false
+  let afterBlank = true
+  const lines = answer.split('\n').map(line => {
+    const empty = line.trim() === ''
+    const wasBlank = afterBlank
+    afterBlank = empty
+    if (open !== undefined) {
+      const fence = FENCE.exec(line)
+      const closes = fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === ''
+      // Indented four past what holds the block (the answer, or a list item), a fence line is the
+      // block's own text.
+      if (closes && indentOf(line) <= (openedInList ? openIndent : 0) + 3) open = undefined
+      return blank(line)
+    }
+    if (code && (empty || INDENTED.test(line))) return blank(line)
+    code = false
+    if (!inList && wasBlank && !empty && INDENTED.test(line)) {
+      code = true
+      return blank(line)
+    }
+    const fence = FENCE.exec(line)
+    // A backtick fence's info string has no backtick; a tilde fence's may. Outside a list, one
+    // indented four or more continues a paragraph instead.
+    if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK)) && (inList || indentOf(line) <= 3)) {
+      open = fence[1]
+      openIndent = indentOf(line)
+      openedInList = inList
+      return blank(line)
+    }
+    if (LIST_ITEM.test(line)) inList = true
+    else if (!empty && !/^\s/.test(line)) inList = false
+    return QUOTE_LINE.test(line) ? blank(line) : line
+  })
+  return lines
+    .join('\n')
+    .replace(SPAN, (_, ticks: string, body: string) => {
+      const asks = /[?？]*$/.exec(body)?.[0] ?? ''
+      return ticks + 'x'.repeat(body.length - asks.length) + asks + ticks
+    })
+    .replace(QUOTED, quoted => quoted[0] + 'x'.repeat(quoted.length - 2) + quoted.slice(-1))
+}
+
+/** The sentences of a masked answer, in order: each list item is a block of its own. */
+function sentences(text: string): Sentence[] {
+  const found: Sentence[] = []
+  let count = 0
+  for (const paragraph of text.matchAll(/\S[\s\S]*?(?=\n[ \t]*\n|\s*$)/g)) {
+    // A paragraph's blocks: each list item, and the prose between them.
+    const blocks: { start: number; end: number; item: boolean }[] = []
+    let at = paragraph.index
+    for (const line of paragraph[0].split('\n')) {
+      const item = LIST_ITEM.test(line)
+      const last = blocks.at(-1)
+      if (last === undefined || item) blocks.push({ start: at, end: at + line.length, item })
+      else last.end = at + line.length
+      at += line.length + 1
+    }
+    for (const block of blocks) {
+      count++
+      for (const sentence of text.slice(block.start, block.end).matchAll(SENTENCE)) {
+        const start = block.start + sentence.index
+        if (sentence[0] !== '') found.push({ start, end: start + sentence[0].length, item: block.item, block: count })
+      }
+    }
+  }
+  return found
+}
+
+/** A question put to the person: what Claude should do, or which they choose. */
+const ADDRESSED =
+  /^\W*(?:shall|should)\b|\b(?:shall|should|can|could|may|must|would|will|do)\s+(?:i|we)\b|\b(?:do|does|would|could|can|will|did|are)\s+you\b|\byou(?:'d| want| prefer)\b|\bwant me\b|\b(?:for|to|with) you\b|\blet's\b|\b(?:ok|okay|fine|alright|proceed|go ahead|go on|prefer|your call|or)\b/i
+
+/** A question followed by a list of options asks the person to choose when it names a choice. */
+const CHOICE = /\b(?:which|or|prefer|choose|pick)\b/i
+
+/**
+ * A sentence that answers the question before it: Claude asked itself. Only a bare answer ("No,
+ * all tests pass."), never "No rush" or an option the person may pick ("- Yes: keep it").
+ */
+const ANSWERED = /^\W*(?:(?:yes|no|nope|not really)[,.:;!—–-]|because\b)/i
+
+/** A sentence whose question mark ends a code span (Rust's `?`, TypeScript's `name?`): asks only when put to the person. */
+const CODE_ASKS = new RegExp('[?？]+' + TICK + '+[*_)"\'”’»]*$')
+
+/** How many closing sentences, and how many sentences in all, may follow a question to the person. */
+const MAX_CLOSERS = 2
+/** How much of the end of an answer is read for its question. */
+const MAX_SCANNED = 8_000
+const MAX_TAIL = 20
+
+/**
+ * The question a turn's answer ends on, or undefined, as Claude wrote it. Outside code and quotes,
+ * either the answer's last sentence asks, or a question put to the person comes shortly before
+ * the end: followed only by its options (a list) and at most two closing sentences ("Shall I go
+ * ahead? Step 3 changes main, so I'm asking first.", or "Which do you prefer?" then "Let me know
+ * and I will continue."). A question Claude answers itself ("Did I break anything? No, all tests
+ * pass.") or one not put to the person ("Why did round 1 block? The fixture leaked.") holds
+ * nothing unless it is the very last sentence.
+ */
+export function trailingQuestion(whole: string): string | undefined {
+  // Masked whole, so a fence opened before the end is still known; only the end is split into
+  // sentences, since only the end matters and a long answer's start would only cost time.
+  const cut = Math.max(0, whole.length - MAX_SCANNED)
+  const answer = whole.slice(cut)
+  const text = masked(whole).slice(cut)
+  const all = sentences(text)
+  const said = (sentence: Sentence): string => text.slice(sentence.start, sentence.end)
+  const asks = (sentence: Sentence): boolean => {
+    const words = said(sentence)
+    return ASKS.test(words) && (!CODE_ASKS.test(words) || ADDRESSED.test(words))
+  }
+  let question = all.at(-1)
+  if (question !== undefined && !asks(question)) {
+    question = undefined
+    let closers = 0
+    for (let at = all.length - 2; at >= 0 && at >= all.length - 1 - MAX_TAIL; at--) {
+      const after = all[at + 1]
+      const sentence = all[at]
+      if (after === undefined || sentence === undefined) break
+      if (!after.item && ++closers > MAX_CLOSERS) break
+      const words = said(sentence)
+      if (!asks(sentence) || (!after.item && ANSWERED.test(said(after)))) continue
+      // A list item that is a question and ends its item is one of the person's questions.
+      const listed = sentence.item && after.block !== sentence.block
+      if (sentence.item && !listed) continue
+      if (listed || ADDRESSED.test(words) || (after.item && CHOICE.test(words))) {
+        question = sentence
+        break
+      }
+    }
+  }
+  if (question === undefined) return undefined
+  const shown = answer
+    .slice(question.start, question.end)
+    .replace(/^[\s>*_#-]*(?:\d+[.)]\s*)?/, '')
+    .replace(/[*_]+$/, '')
+    .replace(/\*\*|__/g, '')
+    .trim()
+  if (shown.replace(/[?？!\x60]/g, '') === '') return undefined
+  return shown.length > MAX_QUESTION ? shown.slice(0, MAX_QUESTION - 1) + '…' : shown
+}
+
+/**
+ * At the end of a main turn: one that ended on a question to the person holds the run on it, as
+ * `ask_user` would have. Claude forgets the tool most often on a follow-up, once the person's
+ * reply released its first question, and the loop's prompt then answered in their place. Answers
+ * whether the turn ended on a question: then the run is not continued, even when the hold could
+ * not be recorded, since continuing would answer it.
+ */
+export async function holdOnQuestion($: EngineInterface, answer: string): Promise<boolean> {
+  const question = trailingQuestion(answer)
+  if (question === undefined) return false
+  try {
+    if (!(await hasRun($))) return true
+    // A question the run already holds (ask_user in this turn, say) stays as Claude worded it.
+    const held = await hold($, question, true)
+    if (!held.ok) $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${held.error ?? held.code ?? 'refused'}): the loop waits for your reply.`)
+  } catch (error) {
+    $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${String(error)}): the loop waits for your reply.`)
+  }
+  return true
 }
 
 /**
@@ -486,6 +716,9 @@ export async function askUser($: EngineInterface, input: Record<string, unknown>
  * at the next turn's start and end, so a failed acknowledgement never leaves the loop held.
  */
 let unacknowledged = false
+
+/** The hold an acknowledgement still owed answers. */
+let owedFor: string | undefined
 
 /** Messages the person typed while a turn ran, not yet read by a turn of their own. */
 const queued: string[] = []
@@ -506,22 +739,30 @@ async function sameSession($: EngineInterface): Promise<void> {
   if (answersIn !== '' && id !== answersIn) {
     queued.length = 0
     unacknowledged = false
+    owedFor = undefined
   }
   answersIn = id
 }
 
-/** Tell the engine the person answered, when the run last read holds; remember a failure. */
-async function acknowledge($: EngineInterface): Promise<void> {
+/**
+ * Tell the engine the person answered, naming the hold: on a reply (`fresh`), the one they saw
+ * when they wrote, drawn before anything is read again; on a retry, the one the failed reply was
+ * to. Never one another session asked since, even in the same words. Remember a failure.
+ */
+async function acknowledge($: EngineInterface, fresh: boolean): Promise<void> {
+  const target = fresh ? (asked ? heldId : undefined) : owedFor
   try {
     await refreshIfChanged($)
-    if (!asked) {
+    if (target === undefined || !asked) {
       unacknowledged = false
+      owedFor = undefined
       return
     }
-    unacknowledged = !(await run($, ['answered'])).ok
+    unacknowledged = !(await run($, ['answered', `--hold-id=${target}`])).ok
   } catch {
     unacknowledged = true
   }
+  owedFor = unacknowledged ? target : undefined
 }
 
 /**
@@ -532,14 +773,14 @@ async function acknowledge($: EngineInterface): Promise<void> {
 export async function answered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  await acknowledge($)
+  await acknowledge($, true)
 }
 
 /** Before a turn's end continues the run: an answer this session owes the engine, tried again. */
 export async function retryAnswered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  if (unacknowledged) await acknowledge($)
+  if (unacknowledged) await acknowledge($, false)
 }
 
 /**
@@ -569,7 +810,7 @@ export async function answerQueued($: EngineInterface, text: string): Promise<vo
   // did not read it.
   const at = queued.indexOf(text)
   if (at >= 0) queued.splice(at, 1)
-  if (at >= 0 || unacknowledged) await acknowledge($)
+  if (at >= 0 || unacknowledged) await acknowledge($, at >= 0)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

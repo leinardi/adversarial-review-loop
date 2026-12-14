@@ -511,20 +511,32 @@ class RunState:
         if isinstance(waiting, dict) and waiting.get("kind") == kind:
             self.data["waiting"] = None
 
-    def ask_user(self, question: str) -> None:
+    def ask_user(self, question: str, *, keep: bool = False) -> bool:
         """Claude needs the user before it goes on: hold the loop until they answer.
 
         No review or approval clears it, only the user: their next message (``answered``) or
-        ``/arl-resume``. A question asked again replaces the earlier one.
+        ``/arl-resume``. A question asked again replaces the earlier one, unless ``keep``: then a
+        question already held stays, decided here under the lock rather than on a snapshot
+        another session may have changed. Each hold gets an id of its own, so an answer names the
+        one it answers, even when a later one has the same words. Whether this question is held.
         """
         self.require_status("active", "paused")
-        self.data["asked_user"] = {"question": question.strip(), "at": int(time.time())}
+        if keep and self.data["asked_user"] is not None:
+            return False
+        self.data["asked_user"] = {"question": question.strip(), "at": int(time.time()), "id": secrets.token_hex(6)}
+        return True
 
-    def answered(self) -> bool:
-        """The user replied: the loop no longer holds for Claude's question. Whether one was asked."""
-        asked = self.data["asked_user"] is not None
+    def answered(self, hold_id: str | None = None) -> bool:
+        """The user replied: the loop no longer holds for Claude's question. Whether one was cleared.
+
+        Given ``hold_id``, only that hold is cleared: the reply was to it, and another session may
+        since have asked anew. A hold saved before holds had ids has the empty one.
+        """
+        held = self.data["asked_user"]
+        if held is None or (hold_id is not None and held.get("id", "") != hold_id):
+            return False
         self.data["asked_user"] = None
-        return asked
+        return True
 
     def request_final(self) -> None:
         """``/arl-finish``: require the cumulative review, before or after the last phase approval.
@@ -631,6 +643,7 @@ class RunState:
             "pending_review": self.data["pending_ticket"] is not None,
             "waiting": self.data["waiting"],
             "asked_user": self.data["asked_user"]["question"] if self.data["asked_user"] else None,
+            "asked_user_id": self.data["asked_user"].get("id", "") if self.data["asked_user"] else None,
             "state_stamp": self.stamp,
             "roots": [
                 {
@@ -721,10 +734,13 @@ def repositories(run: RunState) -> str:
 
 
 #: How Claude holds the loop for the user: without it, a turn that ends on a question after the run
-#: moved (an approval in that same turn) is answered by the next prompt, not by the user.
+#: moved (an approval since the last prompt) is answered by the next prompt, not by the user. The mod
+#: also holds a turn that ends on a question, but only one it recognises by its `?`.
 ASK_USER: Final = (
     "If you need the user's decision or input before going on, call ask_user, then end your turn with your "
-    "questions: the loop prompts you no further until the user answers."
+    "questions: the loop prompts you no further until the user answers. Their reply releases the hold, so a later turn you "
+    "end on another question needs ask_user again. A turn you end on a question waits for the user too, so end on a "
+    "statement when you do not need them."
 )
 
 

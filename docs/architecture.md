@@ -53,8 +53,16 @@ and asks the person when the engine says the run waits for them.
   the person sends (a `prompt.submit` from the composer, a phone or the SDK host, never a command)
   clears it (`answered`) once it entered: at once when the session was idle, and for one typed
   during a turn when the turn that reads it starts (its text). An answer the engine failed to take
-  is tried again before the turn's end continues the run. `/arl-resume`, `/arl-accept` and
-  `/arl-finish` clear it too.
+  is tried again before the turn's end continues the run. Each hold has an id, and an answer
+  names it (`answered --hold-id`): a reply the hold the person saw, a retry the one it was owed
+  for, so neither releases a hold another session asked since, even in the same words.
+  `/arl-resume`, `/arl-accept` and `/arl-finish` clear it too. Claude forgets the tool most on a
+  follow-up question, once the person's reply released its first one, so a main turn whose answer
+  ends on a question holds the run on that question too (`holdOnQuestion`), and the turn is not
+  continued even when the hold could not be recorded. It asks with `ask-user --keep`, so a hold
+  already there stays, decided under the state lock. Outside code and quotes, that is the last
+  sentence when it asks, or a question put to the person followed only by its options and at most
+  two closing sentences (`trailingQuestion`).
 
 ## The engine
 

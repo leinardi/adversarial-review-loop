@@ -88,6 +88,7 @@ refuses a plugin command of the same name.
 Claude itself uses four tools the plugin registers: `set_phases`, `add_root` (before it changes a
 folder outside every root through Bash), `review`, and `ask_user`, which holds the loop when
 Claude ends its turn on a question for you: the loop prompts Claude again only after you reply.
+A turn that ends on a question (a `?`) holds the loop the same way when Claude forgets the tool.
 After a review that asked for changes, `review` also takes Claude's dispositions: each finding, by
 its id (`r1.3`), fixed or rejected with a note, which the next reviewer checks against the code.
 

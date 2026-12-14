@@ -137,8 +137,11 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("stats", add_help=False).add_argument("--json", action="store_true", dest="_json")
     resume = sub.add_parser("resume", add_help=False)
     resume.add_argument("--session", default="")
-    sub.add_parser("ask-user", add_help=False).add_argument("--question", required=True)
-    for name in ("pause", "stop", "finish", "accept", "next-action", "answered"):
+    ask = sub.add_parser("ask-user", add_help=False)
+    ask.add_argument("--question", required=True)
+    ask.add_argument("--keep", action="store_true")
+    sub.add_parser("answered", add_help=False).add_argument("--hold-id", default=None, dest="hold_id")
+    for name in ("pause", "stop", "finish", "accept", "next-action"):
         sub.add_parser(name, add_help=False)
     review = sub.add_parser("review", add_help=False).add_subparsers(dest="action", parser_class=_Parser)
     prepare = review.add_parser("prepare", add_help=False)
