@@ -506,19 +506,40 @@ const LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/
 /** A sentence ends at its mark only before a space or the end: 4.2.1, foo.ts and a URL end none. */
 const SENTENCE = new RegExp('\\S[\\s\\S]*?(?:[.!?？]' + CLOSERS + '(?=\\s|$)|(?=\\s*$))', 'g')
 
-/** The fence and the tick of Markdown code. */
+/** A code span's tick. */
 const TICK = '\x60'
-const FENCED = new RegExp(TICK.repeat(3) + '[\\s\\S]*?(?:' + TICK.repeat(3) + '|$)', 'g')
 const SPAN = new RegExp(TICK + '([^' + TICK + '\\n]*)' + TICK, 'g')
+
+/** A line that opens or closes a fenced code block: its marker run, and what follows it. */
+const FENCE = /^ {0,3}(\x60{3,}|~{3,})(.*)$/
+
+/** A blockquote line: what Claude quotes, not what it asks. */
+const QUOTE_LINE = /^ {0,3}>/
 
 /**
  * The answer with what is not Claude's own prose blanked, each character kept in place so offsets
- * still point into the answer: code blocks become spaces, a code span keeps its ticks and a
- * question mark that ends it, a double-quoted span keeps only its quotes.
+ * still point into the answer: fenced code blocks (closed only by a fence of the same marker, at
+ * least as long, with nothing after it) and blockquotes become spaces, a code span keeps its
+ * ticks and a question mark that ends it, a double-quoted span keeps only its quotes.
  */
 function masked(answer: string): string {
-  return answer
-    .replace(FENCED, block => block.replace(/[^\n]/g, ' '))
+  const blank = (line: string): string => ' '.repeat(line.length)
+  let open: string | undefined
+  const lines = answer.split('\n').map(line => {
+    const fence = FENCE.exec(line)
+    if (open !== undefined) {
+      if (fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === '') open = undefined
+      return blank(line)
+    }
+    // A backtick fence's info string has no backtick; a tilde fence's may.
+    if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK))) {
+      open = fence[1]
+      return blank(line)
+    }
+    return QUOTE_LINE.test(line) ? blank(line) : line
+  })
+  return lines
+    .join('\n')
     .replace(SPAN, (_, body: string) => {
       const asks = /[?？]*$/.exec(body)?.[0] ?? ''
       return TICK + 'x'.repeat(body.length - asks.length) + asks + TICK
@@ -554,7 +575,7 @@ function sentences(text: string): Sentence[] {
 
 /** A question put to the person: what Claude should do, or which they choose. */
 const ADDRESSED =
-  /^\W*(?:shall|should)\b|\b(?:shall|should|can|could|may|must|would|will|do)\s+(?:i|we)\b|\b(?:do|does|would|could|can|will|did|are)\s+you\b|\byou(?:'d| want| prefer)\b|\bwant me\b|\blet's\b|\b(?:ok|okay|fine|alright|proceed|go ahead|go on|prefer|your call|or)\b/i
+  /^\W*(?:shall|should)\b|\b(?:shall|should|can|could|may|must|would|will|do)\s+(?:i|we)\b|\b(?:do|does|would|could|can|will|did|are)\s+you\b|\byou(?:'d| want| prefer)\b|\bwant me\b|\b(?:for|to|with) you\b|\blet's\b|\b(?:ok|okay|fine|alright|proceed|go ahead|go on|prefer|your call|or)\b/i
 
 /** A question followed by a list of options asks the person to choose when it names a choice. */
 const CHOICE = /\b(?:which|or|prefer|choose|pick)\b/i
@@ -584,9 +605,11 @@ const MAX_TAIL = 20
  * nothing unless it is the very last sentence.
  */
 export function trailingQuestion(whole: string): string | undefined {
-  // Only the end matters, and a long answer's start would only cost time.
-  const answer = whole.slice(-MAX_SCANNED)
-  const text = masked(answer)
+  // Masked whole, so a fence opened before the end is still known; only the end is split into
+  // sentences, since only the end matters and a long answer's start would only cost time.
+  const cut = Math.max(0, whole.length - MAX_SCANNED)
+  const answer = whole.slice(cut)
+  const text = masked(whole).slice(cut)
   const all = sentences(text)
   const said = (sentence: Sentence): string => text.slice(sentence.start, sentence.end)
   const asks = (sentence: Sentence): boolean => {
@@ -635,6 +658,8 @@ export async function holdOnQuestion($: EngineInterface, answer: string): Promis
   const question = trailingQuestion(answer)
   if (question === undefined) return false
   try {
+    // Drawn again first: another session may have released or replaced the hold this one saw.
+    await refreshIfChanged($)
     if (!(await hasRun($)) || asked) return true
     const held = await hold($, question)
     if (!held.ok) $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${held.error ?? held.code ?? 'refused'}): the loop waits for your reply.`)
