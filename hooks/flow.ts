@@ -514,7 +514,11 @@ const SENTENCE = new RegExp('\\S[\\s\\S]*?(?:[.!?？]' + CLOSERS + '(?=\\s|$)|(?
 
 /** A code span's tick. */
 const TICK = '\x60'
-const SPAN = new RegExp(TICK + '([^' + TICK + '\\n]*)' + TICK, 'g')
+/** A code span: a run of ticks, its text, and a run of as many, on one line. */
+const SPAN = new RegExp('(?<!' + TICK + ')(' + TICK + '+)(?!' + TICK + ')([^\\n]*?[^' + TICK + '\\n])\\1(?!' + TICK + ')', 'g')
+
+/** A quoted span: double quotes, curly single quotes, or straight ones that are no apostrophe. */
+const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu
 
 /** A line that opens or closes a fenced code block: its marker run, and what follows it. */
 const FENCE = /^[ \t]*(\x60{3,}|~{3,})(.*)$/
@@ -542,6 +546,7 @@ function masked(answer: string): string {
   const blank = (line: string): string => ' '.repeat(line.length)
   let open: string | undefined
   let openIndent = 0
+  let openedInList = false
   let code = false
   let inList = false
   let afterBlank = true
@@ -552,8 +557,9 @@ function masked(answer: string): string {
     if (open !== undefined) {
       const fence = FENCE.exec(line)
       const closes = fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === ''
-      // Indented four past its opener, a fence line is the block's own text.
-      if (closes && indentOf(line) <= openIndent + 3) open = undefined
+      // Indented four past what holds the block (the answer, or a list item), a fence line is the
+      // block's own text.
+      if (closes && indentOf(line) <= (openedInList ? openIndent : 0) + 3) open = undefined
       return blank(line)
     }
     if (code && (empty || INDENTED.test(line))) return blank(line)
@@ -568,6 +574,7 @@ function masked(answer: string): string {
     if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK)) && (inList || indentOf(line) <= 3)) {
       open = fence[1]
       openIndent = indentOf(line)
+      openedInList = inList
       return blank(line)
     }
     if (LIST_ITEM.test(line)) inList = true
@@ -576,11 +583,11 @@ function masked(answer: string): string {
   })
   return lines
     .join('\n')
-    .replace(SPAN, (_, body: string) => {
+    .replace(SPAN, (_, ticks: string, body: string) => {
       const asks = /[?？]*$/.exec(body)?.[0] ?? ''
-      return TICK + 'x'.repeat(body.length - asks.length) + asks + TICK
+      return ticks + 'x'.repeat(body.length - asks.length) + asks + ticks
     })
-    .replace(/"[^"\n]*"|“[^”\n]*”/g, quoted => quoted[0] + 'x'.repeat(quoted.length - 2) + quoted.slice(-1))
+    .replace(QUOTED, quoted => quoted[0] + 'x'.repeat(quoted.length - 2) + quoted.slice(-1))
 }
 
 /** The sentences of a masked answer, in order: each list item is a block of its own. */
@@ -623,7 +630,7 @@ const CHOICE = /\b(?:which|or|prefer|choose|pick)\b/i
 const ANSWERED = /^\W*(?:(?:yes|no|nope|not really)[,.:;!—–-]|because\b)/i
 
 /** A sentence whose question mark ends a code span (Rust's `?`, TypeScript's `name?`): asks only when put to the person. */
-const CODE_ASKS = new RegExp('[?？]+' + TICK + '[*_)"\'”’»]*$')
+const CODE_ASKS = new RegExp('[?？]+' + TICK + '+[*_)"\'”’»]*$')
 
 /** How many closing sentences, and how many sentences in all, may follow a question to the person. */
 const MAX_CLOSERS = 2
