@@ -213,10 +213,15 @@ def cmd_ask_user(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": True, "run": run.summary()}
 
 
-def cmd_answered(paths: RunPaths, _args: Mapping[str, Any]) -> dict[str, Any]:
-    """The user wrote to Claude: a question it asked is answered. Saved only when one was asked."""
+def cmd_answered(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
+    """The user wrote to Claude: a question it asked is answered. Saved only when one was asked.
+
+    With ``--question``, only that question is answered: an answer retried late, after another
+    session replaced the question, leaves the new one held.
+    """
+    question = args.get("question")
     with locked_state(paths) as run:
-        if run is None or not run.answered():
+        if run is None or not run.answered(question if isinstance(question, str) else None):
             return {"ok": True, "cleared": False, **({"run": run.summary()} if run is not None else {})}
         run.save()
         return {"ok": True, "cleared": True, "run": run.summary()}

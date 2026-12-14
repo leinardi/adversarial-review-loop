@@ -53,8 +53,9 @@ let closedAt: number | undefined
  */
 let worked = false
 
-/** Whether the run last read holds for a question Claude asked the user (`ask_user`). */
+/** Whether the run last read holds for a question Claude asked the user (`ask_user`), and which. */
 let asked = false
+let heldQuestion = ''
 
 /** Remember the run an answer describes, and show it. */
 export async function track($: EngineInterface, answer: Answer): Promise<void> {
@@ -62,6 +63,7 @@ export async function track($: EngineInterface, answer: Answer): Promise<void> {
   if (run === undefined) return
   roots = run !== null && (run.status === 'active' || run.status === 'paused') ? run.roots.map(root => root.path) : null
   asked = typeof run?.asked_user === 'string'
+  heldQuestion = run?.asked_user ?? ''
   // What the person sees must never stop the loop. The save drawn is the one the engine read,
   // never a stat taken after, and only once it is drawn: a newer save in between, or a draw that
   // failed, still reads as unseen (`refreshIfChanged`).
@@ -484,6 +486,7 @@ async function hold($: EngineInterface, question: string): Promise<Answer> {
   if (!answer.ok) return answer
   // The new question replaces the held one: an answer still owed to that one must not clear it.
   unacknowledged = false
+  owedFor = undefined
   void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
   return answer
 }
@@ -511,7 +514,10 @@ const TICK = '\x60'
 const SPAN = new RegExp(TICK + '([^' + TICK + '\\n]*)' + TICK, 'g')
 
 /** A line that opens or closes a fenced code block: its marker run, and what follows it. */
-const FENCE = /^ {0,3}(\x60{3,}|~{3,})(.*)$/
+const FENCE = /^[ \t]*(\x60{3,}|~{3,})(.*)$/
+
+/** A line indented as code: four spaces or a tab. */
+const INDENTED = /^(?: {4}|\t)/
 
 /** A blockquote line: what Claude quotes, not what it asks. */
 const QUOTE_LINE = /^ {0,3}>/
@@ -519,23 +525,40 @@ const QUOTE_LINE = /^ {0,3}>/
 /**
  * The answer with what is not Claude's own prose blanked, each character kept in place so offsets
  * still point into the answer: fenced code blocks (closed only by a fence of the same marker, at
- * least as long, with nothing after it) and blockquotes become spaces, a code span keeps its
- * ticks and a question mark that ends it, a double-quoted span keeps only its quotes.
+ * least as long, with nothing after it), indented code blocks and blockquotes become spaces, a
+ * code span keeps its ticks and a question mark that ends it, a double-quoted span keeps only its
+ * quotes. An indented line is code only after a blank line and outside a list, whose indented
+ * lines are its items' own text.
  */
 function masked(answer: string): string {
   const blank = (line: string): string => ' '.repeat(line.length)
   let open: string | undefined
+  let code = false
+  let inList = false
+  let afterBlank = true
   const lines = answer.split('\n').map(line => {
-    const fence = FENCE.exec(line)
+    const empty = line.trim() === ''
+    const wasBlank = afterBlank
+    afterBlank = empty
     if (open !== undefined) {
+      const fence = FENCE.exec(line)
       if (fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === '') open = undefined
       return blank(line)
     }
+    if (code && (empty || INDENTED.test(line))) return blank(line)
+    code = false
+    if (!inList && wasBlank && !empty && INDENTED.test(line)) {
+      code = true
+      return blank(line)
+    }
+    const fence = FENCE.exec(line)
     // A backtick fence's info string has no backtick; a tilde fence's may.
     if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK))) {
       open = fence[1]
       return blank(line)
     }
+    if (LIST_ITEM.test(line)) inList = true
+    else if (!empty && !/^\s/.test(line)) inList = false
     return QUOTE_LINE.test(line) ? blank(line) : line
   })
   return lines
@@ -675,6 +698,9 @@ export async function holdOnQuestion($: EngineInterface, answer: string): Promis
  */
 let unacknowledged = false
 
+/** The question an acknowledgement still owed answers. */
+let owedFor: string | undefined
+
 /** Messages the person typed while a turn ran, not yet read by a turn of their own. */
 const queued: string[] = []
 
@@ -694,6 +720,7 @@ async function sameSession($: EngineInterface): Promise<void> {
   if (answersIn !== '' && id !== answersIn) {
     queued.length = 0
     unacknowledged = false
+    owedFor = undefined
   }
   answersIn = id
 }
@@ -706,10 +733,13 @@ async function acknowledge($: EngineInterface): Promise<void> {
       unacknowledged = false
       return
     }
-    unacknowledged = !(await run($, ['answered'])).ok
+    // A retry answers the question the reply was to, never one another session asked since.
+    owedFor = unacknowledged && owedFor !== undefined ? owedFor : heldQuestion
+    unacknowledged = !(await run($, ['answered', `--question=${owedFor}`])).ok
   } catch {
     unacknowledged = true
   }
+  if (!unacknowledged) owedFor = undefined
 }
 
 /**

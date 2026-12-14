@@ -520,11 +520,17 @@ class RunState:
         self.require_status("active", "paused")
         self.data["asked_user"] = {"question": question.strip(), "at": int(time.time())}
 
-    def answered(self) -> bool:
-        """The user replied: the loop no longer holds for Claude's question. Whether one was asked."""
-        asked = self.data["asked_user"] is not None
+    def answered(self, question: str | None = None) -> bool:
+        """The user replied: the loop no longer holds for Claude's question. Whether one was cleared.
+
+        Given ``question``, only a held question that is the same one is cleared: the reply was
+        to that one, and another session may since have asked a new one.
+        """
+        held = self.data["asked_user"]
+        if held is None or (question is not None and held["question"] != question.strip()):
+            return False
         self.data["asked_user"] = None
-        return asked
+        return True
 
     def request_final(self) -> None:
         """``/arl-finish``: require the cumulative review, before or after the last phase approval.

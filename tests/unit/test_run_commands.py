@@ -189,6 +189,15 @@ def test_ask_user_needs_a_question(ws: Path, engine: Engine) -> None:
     assert engine(ws, "ask-user", "--question=  ")["code"] == "bad-question"
 
 
+def test_answered_for_another_question_leaves_the_held_one(ws: Path, engine: Engine) -> None:
+    """An answer retried late, after another session asked anew, does not release the new question."""
+    started(engine, ws)
+    engine(ws, "ask-user", "--question=and the icon size?")
+    assert engine(ws, "answered", "--question=pick a token set")["cleared"] is False
+    assert engine(ws, "status")["run"]["asked_user"] == "and the icon size?"
+    assert engine(ws, "answered", "--question=and the icon size?")["cleared"] is True
+
+
 def test_answered_with_no_run_answers_nothing_cleared(ws: Path, engine: Engine) -> None:
     assert engine(ws, "answered") == {"ok": True, "cleared": False}
 
