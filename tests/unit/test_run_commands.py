@@ -189,13 +189,26 @@ def test_ask_user_needs_a_question(ws: Path, engine: Engine) -> None:
     assert engine(ws, "ask-user", "--question=  ")["code"] == "bad-question"
 
 
-def test_answered_for_another_question_leaves_the_held_one(ws: Path, engine: Engine) -> None:
-    """An answer retried late, after another session asked anew, does not release the new question."""
+def test_answered_for_another_hold_leaves_the_held_one(ws: Path, engine: Engine) -> None:
+    """A reply to one hold never releases a later one, even one asked in the same words."""
     started(engine, ws)
-    engine(ws, "ask-user", "--question=and the icon size?")
-    assert engine(ws, "answered", "--question=pick a token set")["cleared"] is False
-    assert engine(ws, "status")["run"]["asked_user"] == "and the icon size?"
-    assert engine(ws, "answered", "--question=and the icon size?")["cleared"] is True
+    first = engine(ws, "ask-user", "--question=pick a token set")["run"]["asked_user_id"]
+    second = engine(ws, "ask-user", "--question=pick a token set")["run"]["asked_user_id"]
+    assert first and second and first != second
+    assert engine(ws, "answered", f"--hold-id={first}")["cleared"] is False
+    assert engine(ws, "status")["run"]["asked_user_id"] == second
+    assert engine(ws, "answered", f"--hold-id={second}")["cleared"] is True
+
+
+def test_ask_user_keep_leaves_a_held_question_and_saves_nothing(ws: Path, engine: Engine) -> None:
+    started(engine, ws)
+    engine(ws, "ask-user", "--question=pick a token set")
+    stamp = state.state_stamp(state.run_paths(ws).state_file)
+    kept = engine(ws, "ask-user", "--question=and the icon size?", "--keep")
+    assert kept["held"] is False and kept["run"]["asked_user"] == "pick a token set"
+    assert state.state_stamp(state.run_paths(ws).state_file) == stamp
+    engine(ws, "answered")
+    assert engine(ws, "ask-user", "--question=and the icon size?", "--keep")["held"] is True
 
 
 def test_answered_with_no_run_answers_nothing_cleared(ws: Path, engine: Engine) -> None:

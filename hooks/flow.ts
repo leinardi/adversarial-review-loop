@@ -55,7 +55,7 @@ let worked = false
 
 /** Whether the run last read holds for a question Claude asked the user (`ask_user`), and which. */
 let asked = false
-let heldQuestion = ''
+let heldId: string | undefined
 
 /** Remember the run an answer describes, and show it. */
 export async function track($: EngineInterface, answer: Answer): Promise<void> {
@@ -63,7 +63,7 @@ export async function track($: EngineInterface, answer: Answer): Promise<void> {
   if (run === undefined) return
   roots = run !== null && (run.status === 'active' || run.status === 'paused') ? run.roots.map(root => root.path) : null
   asked = typeof run?.asked_user === 'string'
-  heldQuestion = run?.asked_user ?? ''
+  heldId = asked ? (run?.asked_user_id ?? '') : undefined
   // What the person sees must never stop the loop. The save drawn is the one the engine read,
   // never a stat taken after, and only once it is drawn: a newer save in between, or a draw that
   // failed, still reads as unseen (`refreshIfChanged`).
@@ -480,11 +480,14 @@ export async function askUser($: EngineInterface, input: Record<string, unknown>
   return "The loop holds until the user answers. End your turn now with your questions to them; do not go on with the plan in this turn. Their reply releases the hold: a later turn you end on another question needs ask_user again."
 }
 
-/** Record `question` as the one the run holds for, and tell the person. */
-async function hold($: EngineInterface, question: string): Promise<Answer> {
-  const answer = await run($, ['ask-user', `--question=${question}`])
-  if (!answer.ok) return answer
-  // The new question replaces the held one: an answer still owed to that one must not clear it.
+/**
+ * Record `question` as the one the run holds for, and tell the person. With `keep`, a question
+ * the run already holds stays: the engine decides under its lock, not on what this session read.
+ */
+async function hold($: EngineInterface, question: string, keep = false): Promise<Answer> {
+  const answer = await run($, ['ask-user', `--question=${question}`, ...(keep ? ['--keep'] : [])])
+  if (!answer.ok || answer.held === false) return answer
+  // The new question replaces the held one: an answer still owed to that one has nothing to do.
   unacknowledged = false
   owedFor = undefined
   void $.ui.notify(`adversarial-review-loop: Claude asks you: ${question}`).catch(() => undefined)
@@ -516,6 +519,11 @@ const SPAN = new RegExp(TICK + '([^' + TICK + '\\n]*)' + TICK, 'g')
 /** A line that opens or closes a fenced code block: its marker run, and what follows it. */
 const FENCE = /^[ \t]*(\x60{3,}|~{3,})(.*)$/
 
+/** How far a line is indented, a tab counting as four. */
+function indentOf(line: string): number {
+  return (/^[ \t]*/.exec(line)?.[0] ?? '').replace(/\t/g, '    ').length
+}
+
 /** A line indented as code: four spaces or a tab. */
 const INDENTED = /^(?: {4}|\t)/
 
@@ -533,6 +541,7 @@ const QUOTE_LINE = /^ {0,3}>/
 function masked(answer: string): string {
   const blank = (line: string): string => ' '.repeat(line.length)
   let open: string | undefined
+  let openIndent = 0
   let code = false
   let inList = false
   let afterBlank = true
@@ -542,7 +551,9 @@ function masked(answer: string): string {
     afterBlank = empty
     if (open !== undefined) {
       const fence = FENCE.exec(line)
-      if (fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === '') open = undefined
+      const closes = fence?.[1] !== undefined && fence[1][0] === open[0] && fence[1].length >= open.length && fence[2]?.trim() === ''
+      // Indented four past its opener, a fence line is the block's own text.
+      if (closes && indentOf(line) <= openIndent + 3) open = undefined
       return blank(line)
     }
     if (code && (empty || INDENTED.test(line))) return blank(line)
@@ -552,9 +563,11 @@ function masked(answer: string): string {
       return blank(line)
     }
     const fence = FENCE.exec(line)
-    // A backtick fence's info string has no backtick; a tilde fence's may.
-    if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK))) {
+    // A backtick fence's info string has no backtick; a tilde fence's may. Outside a list, one
+    // indented four or more continues a paragraph instead.
+    if (fence?.[1] !== undefined && !(fence[1][0] === TICK && fence[2]?.includes(TICK)) && (inList || indentOf(line) <= 3)) {
       open = fence[1]
+      openIndent = indentOf(line)
       return blank(line)
     }
     if (LIST_ITEM.test(line)) inList = true
@@ -681,10 +694,9 @@ export async function holdOnQuestion($: EngineInterface, answer: string): Promis
   const question = trailingQuestion(answer)
   if (question === undefined) return false
   try {
-    // Drawn again first: another session may have released or replaced the hold this one saw.
-    await refreshIfChanged($)
-    if (!(await hasRun($)) || asked) return true
-    const held = await hold($, question)
+    if (!(await hasRun($))) return true
+    // A question the run already holds (ask_user in this turn, say) stays as Claude worded it.
+    const held = await hold($, question, true)
     if (!held.ok) $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${held.error ?? held.code ?? 'refused'}): the loop waits for your reply.`)
   } catch (error) {
     $.ui.log(`Claude's turn ended on a question, but the run could not hold for it (${String(error)}): the loop waits for your reply.`)
@@ -698,7 +710,7 @@ export async function holdOnQuestion($: EngineInterface, answer: string): Promis
  */
 let unacknowledged = false
 
-/** The question an acknowledgement still owed answers. */
+/** The hold an acknowledgement still owed answers. */
 let owedFor: string | undefined
 
 /** Messages the person typed while a turn ran, not yet read by a turn of their own. */
@@ -725,21 +737,25 @@ async function sameSession($: EngineInterface): Promise<void> {
   answersIn = id
 }
 
-/** Tell the engine the person answered, when the run last read holds; remember a failure. */
-async function acknowledge($: EngineInterface): Promise<void> {
+/**
+ * Tell the engine the person answered, naming the hold: on a reply (`fresh`), the one they saw
+ * when they wrote, drawn before anything is read again; on a retry, the one the failed reply was
+ * to. Never one another session asked since, even in the same words. Remember a failure.
+ */
+async function acknowledge($: EngineInterface, fresh: boolean): Promise<void> {
+  const target = fresh ? (asked ? heldId : undefined) : owedFor
   try {
     await refreshIfChanged($)
-    if (!asked) {
+    if (target === undefined || !asked) {
       unacknowledged = false
+      owedFor = undefined
       return
     }
-    // A retry answers the question the reply was to, never one another session asked since.
-    owedFor = unacknowledged && owedFor !== undefined ? owedFor : heldQuestion
-    unacknowledged = !(await run($, ['answered', `--question=${owedFor}`])).ok
+    unacknowledged = !(await run($, ['answered', `--hold-id=${target}`])).ok
   } catch {
     unacknowledged = true
   }
-  if (!unacknowledged) owedFor = undefined
+  owedFor = unacknowledged ? target : undefined
 }
 
 /**
@@ -750,14 +766,14 @@ async function acknowledge($: EngineInterface): Promise<void> {
 export async function answered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  await acknowledge($)
+  await acknowledge($, true)
 }
 
 /** Before a turn's end continues the run: an answer this session owes the engine, tried again. */
 export async function retryAnswered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  if (unacknowledged) await acknowledge($)
+  if (unacknowledged) await acknowledge($, false)
 }
 
 /**
@@ -787,7 +803,7 @@ export async function answerQueued($: EngineInterface, text: string): Promise<vo
   // did not read it.
   const at = queued.indexOf(text)
   if (at >= 0) queued.splice(at, 1)
-  if (at >= 0 || unacknowledged) await acknowledge($)
+  if (at >= 0 || unacknowledged) await acknowledge($, at >= 0)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

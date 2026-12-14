@@ -208,20 +208,21 @@ def cmd_ask_user(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
         raise RunError("bad-question", "ask-user needs the question, in a few words")
     with locked_state(paths) as loaded:
         run = _require(loaded)
-        run.ask_user(question)
-        run.save()
-        return {"ok": True, "run": run.summary()}
+        held = run.ask_user(question, keep=bool(args.get("keep")))
+        if held:
+            run.save()
+        return {"ok": True, "held": held, "run": run.summary()}
 
 
 def cmd_answered(paths: RunPaths, args: Mapping[str, Any]) -> dict[str, Any]:
     """The user wrote to Claude: a question it asked is answered. Saved only when one was asked.
 
-    With ``--question``, only that question is answered: an answer retried late, after another
-    session replaced the question, leaves the new one held.
+    With ``--hold-id``, only that hold is answered: a reply to one question never releases
+    another that a session asked since, even in the same words.
     """
-    question = args.get("question")
+    hold_id = args.get("hold_id")
     with locked_state(paths) as run:
-        if run is None or not run.answered(question if isinstance(question, str) else None):
+        if run is None or not run.answered(hold_id if isinstance(hold_id, str) else None):
             return {"ok": True, "cleared": False, **({"run": run.summary()} if run is not None else {})}
         run.save()
         return {"ok": True, "cleared": True, "run": run.summary()}

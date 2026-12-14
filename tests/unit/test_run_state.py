@@ -120,6 +120,14 @@ def test_a_question_asked_after_an_approval_holds_the_loop_until_the_user_answer
     assert_continues(run, stage="phase", phase=2, says="Commit the approved phase")
 
 
+def test_a_hold_saved_before_holds_had_ids_is_answered_by_the_empty_id(tmp_path: Path) -> None:
+    run = make_run(tmp_path)
+    run.data["asked_user"] = {"question": "which token set?", "at": 1}
+    assert run.summary()["asked_user_id"] == ""
+    assert run.answered("0123456789ab") is False
+    assert run.answered("") is True
+
+
 def test_a_question_asked_mid_phase_still_yields_once_answered_until_the_run_moves(tmp_path: Path) -> None:
     run = make_run(tmp_path)
     assert_continues(run, stage="phase", phase=1)
