@@ -720,8 +720,11 @@ let unacknowledged = false
 /** The hold an acknowledgement still owed answers. */
 let owedFor: string | undefined
 
-/** Messages the person typed while a turn ran, not yet read by a turn of their own. */
-const queued: string[] = []
+/**
+ * Messages the person typed while a turn ran, not yet read by a turn of their own, each with the
+ * hold they saw when they typed it (`undefined`: none).
+ */
+const queued: { text: string; holdId: string | undefined }[] = []
 
 /** How many messages typed during a turn are kept: the few that follow the turn are what matter. */
 const MAX_QUEUED = 8
@@ -744,13 +747,17 @@ async function sameSession($: EngineInterface): Promise<void> {
   answersIn = id
 }
 
+/** The hold the person sees now, drawn before anything is read again; `undefined`: none. */
+function seen(): string | undefined {
+  return asked ? heldId : undefined
+}
+
 /**
- * Tell the engine the person answered, naming the hold: on a reply (`fresh`), the one they saw
- * when they wrote, drawn before anything is read again; on a retry, the one the failed reply was
- * to. Never one another session asked since, even in the same words. Remember a failure.
+ * Tell the engine the person answered `target`: on a reply, the hold they saw when they wrote; on
+ * a retry, the one the failed reply was to. Never one another session or a later `ask_user` asked
+ * since, even in the same words: the engine leaves another hold as it is. Remember a failure.
  */
-async function acknowledge($: EngineInterface, fresh: boolean): Promise<void> {
-  const target = fresh ? (asked ? heldId : undefined) : owedFor
+async function acknowledge($: EngineInterface, target: string | undefined): Promise<void> {
   try {
     await refreshIfChanged($)
     if (target === undefined || !asked) {
@@ -773,25 +780,25 @@ async function acknowledge($: EngineInterface, fresh: boolean): Promise<void> {
 export async function answered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  await acknowledge($, true)
+  await acknowledge($, seen())
 }
 
 /** Before a turn's end continues the run: an answer this session owes the engine, tried again. */
 export async function retryAnswered($: EngineInterface): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  if (unacknowledged) await acknowledge($, false)
+  if (unacknowledged) await acknowledge($, owedFor)
 }
 
 /**
- * The person typed `text` while Claude's turn ran: it answers once a turn starts on it. Kept only
- * while a run is here, and only the latest few: one delivered into the running turn never starts a
- * turn of its own to retire it.
+ * The person typed `text` while Claude's turn ran: it answers once a turn starts on it, or once the
+ * engine delivers it into the running turn. Kept only while a run is here, with the hold they saw,
+ * and only the latest few.
  */
 export async function answerAtNextTurn($: EngineInterface, text: string): Promise<void> {
   if (!(await hasRun($))) return
   await sameSession($)
-  queued.push(text)
+  queued.push({ text, holdId: seen() })
   if (queued.length > MAX_QUEUED) queued.splice(0, queued.length - MAX_QUEUED)
 }
 
@@ -807,27 +814,51 @@ export async function answerQueued($: EngineInterface, text: string): Promise<vo
   await sameSession($)
   // The whole message, never a part: a notification that happens to contain a short reply ("1")
   // did not read it.
-  const at = queued.indexOf(text)
+  const at = queued.findIndex(message => message.text === text)
   if (at >= 0) queued.splice(at, 1)
-  if (at >= 0 || unacknowledged) await acknowledge($, at >= 0)
+  // Claude reads it only now, after whatever it asked in the turn the person typed over.
+  if (at >= 0) await acknowledge($, seen())
+  else if (unacknowledged) await acknowledge($, owedFor)
 }
 
 /**
  * The engine delivered a message the person typed during a turn into that turn, as a
  * `queued_command` row, instead of starting a turn on it (tests/STEP0.md, N1): Claude reads it now,
- * so a question it held the loop on is answered, as by a turn that starts on it. `text` is the
- * row as the model reads it, the message inside the engine's framing: every queued message it
- * holds is retired, so no later turn answers for it again. A row that holds none of them answers
- * nothing: the hold stays until the person's next message or `/arl-resume`, the safe way to be
- * wrong.
+ * so the question they saw when they typed it is answered; never one Claude asked since, which it
+ * asked before reading the message. `text` is the row as the model reads it: the message is taken
+ * out of the engine's framing (`deliveredMessage`) and must be a queued one exactly, never one the
+ * row merely contains, and only that one is retired. A row whose framing is not the measured one,
+ * or whose message is not queued, answers nothing: the hold stays until the person's next message
+ * or `/arl-resume`, the safe way to be wrong.
  */
 export async function answerDelivered($: EngineInterface, text: string): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  const read = queued.filter(message => message !== '' && text.includes(message))
-  if (read.length === 0) return
-  for (const message of read) queued.splice(queued.indexOf(message), 1)
-  await acknowledge($, true)
+  const message = deliveredMessage(text)
+  if (message === undefined) return
+  const at = queued.findIndex(entry => entry.text === message)
+  if (at < 0) return
+  const [read] = queued.splice(at, 1)
+  if (read !== undefined) await acknowledge($, read.holdId)
+}
+
+/** The line the engine's framing of a delivered message starts with (tests/STEP0.md, N1). */
+const DELIVERED_LEAD = 'The user sent a new message while you were working:\n'
+
+/** What the engine's framing says after the message. */
+const DELIVERED_TAIL = '\n\nThis is how Claude Code surfaces messages the user sends mid-turn'
+
+/**
+ * The message a `queued_command` row delivers, as the person typed it: what lies between the
+ * framing's lead and its tail, the last one, since the message may hold blank lines. `undefined`
+ * when the row is not framed so: the framing is the engine's, and may change.
+ */
+export function deliveredMessage(text: string): string | undefined {
+  const start = text.indexOf(DELIVERED_LEAD)
+  if (start < 0) return undefined
+  const from = start + DELIVERED_LEAD.length
+  const end = text.lastIndexOf(DELIVERED_TAIL)
+  return end < from ? undefined : text.slice(from, end)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

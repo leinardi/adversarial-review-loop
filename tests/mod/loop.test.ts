@@ -21,7 +21,7 @@
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
-import { trailingQuestion } from '../../hooks/flow'
+import { deliveredMessage, trailingQuestion } from '../../hooks/flow'
 import { callTool, HOME, LAUNCH, start, summary, world } from './world'
 
 const STATUS = { ok: true, run: summary() }
@@ -365,7 +365,7 @@ test('a message typed during a turn answers when the next turn starts, never at 
 
 /** A row the engine appends as it delivers `text` into the running turn (tests/STEP0.md, N1). */
 function delivered($: Engine, text: string, fields: Record<string, unknown> = {}): Promise<unknown> {
-  const framed = `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nAddress the message above as you continue this turn.\n</system-reminder>`
+  const framed = `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>`
   return $.session.append({
     message: { type: 'attachment', name: 'queued_command', role: 'user', content: [{ type: 'text', text: framed }] },
     door: 'delivery',
@@ -392,6 +392,55 @@ test('a message the engine delivers into the running turn answers the question C
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
+test('a delivered message answers the question the person saw, never one Claude asked after they typed', async ($, on) => {
+  let asks = 0
+  const options = {
+    engine: {
+      status: { ok: true, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'ask-user': () => (++asks === 1 ? { ok: true, held: true, run: summary({ asked_user: 'pick a token set', asked_user_id: 'h1', state_stamp: '1:1' }) } : { ok: true, held: true, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) }),
+      answered: { ok: true, cleared: false, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'next-action': { ok: true, action: 'yield', reason: 'asked-user' },
+    },
+  } as Parameters<typeof world>[1]
+  const w = world(on, options)
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  // Claude asks anew before the message reaches it: the person never saw this question.
+  await callTool($, 'ask_user', { question: 'and the icon size?' })
+  options.stateMtime = 2
+  await delivered($, 'done')
+  expect(w.calls.filter(call => call.args[0] === 'answered').map(call => call.args[1])).toEqual(['--hold-id=h1'])
+})
+
+test('the message a delivery holds is taken out of its framing as typed, blank lines and all', () => {
+  const framed = (text: string): string => `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nThis is how Claude Code surfaces messages the user sends mid-turn — Address the message above.\n</system-reminder>`
+  expect(deliveredMessage(framed('done'))).toBe('done')
+  expect(deliveredMessage(framed('one\n\ntwo'))).toBe('one\n\ntwo')
+  // A framing the engine changed: nothing is taken.
+  expect(deliveredMessage('<system-reminder>\nA new message: done\n</system-reminder>')).toBeUndefined()
+  expect(deliveredMessage('The user sent a new message while you were working:\ndone')).toBeUndefined()
+})
+
+test('a delivered message retires only itself, not a shorter one typed beside it that it contains', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: ASKED, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: '1', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  await $.prompt.submit({ text: 'use 1 token', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  await delivered($, 'use 1 token')
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+  // The short one is still waiting, and answers when a turn reads it.
+  await $.turn.start({ turnId: 't3', text: '1' } as never)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(2)
+})
+
 test('a delivery that is not the person typing during the turn answers nothing', async ($, on) => {
   const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
   on('turn.start', (_, e) => e as never)
@@ -405,6 +454,10 @@ test('a delivery that is not the person typing during the turn answers nothing',
   await delivered($, 'done', { origin: { kind: 'task-notification' } })
   await delivered($, 'done', { agentId: 'a1' })
   await delivered($, 'something else')
+  // A row that merely contains the message, inside a longer one or the framing, did not deliver it.
+  await delivered($, 'done and dusted')
+  await $.prompt.submit({ text: 'Address the message above', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  await delivered($, 'ok')
   expect(w.commands()).not.toContain('answered')
 })
 
