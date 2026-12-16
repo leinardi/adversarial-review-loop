@@ -363,6 +363,51 @@ test('a message typed during a turn answers when the next turn starts, never at 
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
+/** A row the engine appends as it delivers `text` into the running turn (tests/STEP0.md, N1). */
+function delivered($: Engine, text: string, fields: Record<string, unknown> = {}): Promise<unknown> {
+  const framed = `<system-reminder>\nThe user sent a new message while you were working:\n${text}\n\nAddress the message above as you continue this turn.\n</system-reminder>`
+  return $.session.append({
+    message: { type: 'attachment', name: 'queued_command', role: 'user', content: [{ type: 'text', text: framed }] },
+    door: 'delivery',
+    origin: { kind: 'composer' },
+    uuid: 'row-1',
+    ...fields,
+  } as never)
+}
+
+test('a message the engine delivers into the running turn answers the question Claude held the run on', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  // A turn the person did not start by answering (the output of a `!` command), typed over.
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  expect(w.commands()).not.toContain('answered')
+  await delivered($, 'done')
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+  // Read once: no later turn answers for it again.
+  await $.turn.start({ turnId: 't3', text: 'done' } as never)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+})
+
+test('a delivery that is not the person typing during the turn answers nothing', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  // A notification, a subagent's row, another kind of row, a message never typed here.
+  await delivered($, 'Background task done', { origin: { kind: 'task-notification' } })
+  await delivered($, 'done', { origin: { kind: 'task-notification' } })
+  await delivered($, 'done', { agentId: 'a1' })
+  await delivered($, 'something else')
+  expect(w.commands()).not.toContain('answered')
+})
+
 test('an answer owed before /clear is not retried after it', async ($, on) => {
   let id = 'session-1'
   const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: false, code: 'busy', error: 'locked' } }, sessionId: () => id })

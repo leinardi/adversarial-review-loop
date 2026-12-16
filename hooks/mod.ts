@@ -23,7 +23,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { asOf, COMMANDS, openPane, registerCommands, runCommand, showNow } from './commands'
 import { engine } from './engine'
-import { addRoot, answered, answerAtNextTurn, answerQueued, askUser, continueRun, holdOnQuestion, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
+import { addRoot, answerDelivered, answered, answerAtNextTurn, answerQueued, askUser, continueRun, holdOnQuestion, retryAnswered, ensureRoot, fromScript, nameTools, parentOf, refreshIfChanged, type Registration, review, session, resetWrites, setPhases, SCRIPT_BUDGET_MS, sweepRoots, track, unregistered, writeIn } from './flow'
 import { countStep, deliver, registerReviewer, resetCheckedModels, REVIEWER, reviewerDecision, runHandback, runSubagentCall } from './reviewer'
 import { TOOLS, type ToolName } from './text'
 import { pane, registerUi, showBusy } from './ui'
@@ -186,6 +186,18 @@ export const register: Register = on => {
     if (e.turnId === undefined) await answered($).catch(() => undefined)
     else await answerAtNextTurn($, e.text).catch(() => undefined)
     return entered
+  })
+
+  // A message typed during a turn that the engine delivered into it, rather than starting a turn
+  // on it, is read now: the person's own, never a notification or a peer's delivered the same way.
+  on('session.append', { door: 'delivery' }, async ($, e, next) => {
+    const kept = await next(e)
+    const row = e.message
+    if (e.agentId === undefined && row.type === 'attachment' && row.name === 'queued_command' && PERSON.has(e.origin.kind)) {
+      const text = row.content.map(block => (block.type === 'text' ? block.text : '')).join('\n')
+      await answerDelivered($, text).catch(() => undefined)
+    }
+    return kept
   })
 
   // A reviewer's model requests are what its round cost grows with; nothing else counts them.

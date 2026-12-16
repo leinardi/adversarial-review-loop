@@ -52,8 +52,10 @@ and asks the person when the engine says the run waits for them.
   yields on it, so a turn that ends on a question is not answered by the next prompt. A message
   the person sends (a `prompt.submit` from the composer, a phone or the SDK host, never a command)
   clears it (`answered`) once it entered: at once when the session was idle, and for one typed
-  during a turn when the turn that reads it starts (its text). An answer the engine failed to take
-  is tried again before the turn's end continues the run. Each hold has an id, and an answer
+  during a turn when Claude reads it, as the turn that starts on it (its text) or as the
+  `queued_command` row the engine appends when it delivers it into the running turn
+  (`session.append`, from the composer). An answer the engine failed to take is tried again
+  before the turn's end continues the run. Each hold has an id, and an answer
   names it (`answered --hold-id`): a reply the hold the person saw, a retry the one it was owed
   for, so neither releases a hold another session asked since, even in the same words.
   `/arl-resume`, `/arl-accept` and `/arl-finish` clear it too. Claude forgets the tool most on a
