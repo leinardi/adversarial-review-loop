@@ -392,6 +392,46 @@ test('a message the engine delivers into the running turn answers the question C
   expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
 })
 
+test('a delivered message answers the question the person saw, never one Claude asked after they typed', async ($, on) => {
+  let asks = 0
+  const options = {
+    engine: {
+      status: { ok: true, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'ask-user': () => (++asks === 1 ? { ok: true, held: true, run: summary({ asked_user: 'pick a token set', asked_user_id: 'h1', state_stamp: '1:1' }) } : { ok: true, held: true, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) }),
+      answered: { ok: true, cleared: false, run: summary({ asked_user: 'and the icon size?', asked_user_id: 'h2', state_stamp: '2:1' }) },
+      'next-action': { ok: true, action: 'yield', reason: 'asked-user' },
+    },
+  } as Parameters<typeof world>[1]
+  const w = world(on, options)
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  // Claude asks anew before the message reaches it: the person never saw this question.
+  await callTool($, 'ask_user', { question: 'and the icon size?' })
+  options.stateMtime = 2
+  await delivered($, 'done')
+  expect(w.calls.filter(call => call.args[0] === 'answered').map(call => call.args[1])).toEqual(['--hold-id=h1'])
+})
+
+test('a delivered message retires only itself, not a shorter one typed beside it that it contains', async ($, on) => {
+  const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: ASKED, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
+  on('turn.start', (_, e) => e as never)
+  await start($)
+  await callTool($, 'ask_user', { question: 'pick a token set' })
+  await turnEnds($)
+  await $.turn.start({ turnId: 't2', text: '' } as never)
+  await $.prompt.submit({ text: '1', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  await $.prompt.submit({ text: 'use 1 token', wait: false, origin: { kind: 'composer' }, turnId: 't2' } as never)
+  await delivered($, 'use 1 token')
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(1)
+  // The short one is still waiting, and answers when a turn reads it.
+  await $.turn.start({ turnId: 't3', text: '1' } as never)
+  expect(w.commands().filter(command => command === 'answered')).toHaveLength(2)
+})
+
 test('a delivery that is not the person typing during the turn answers nothing', async ($, on) => {
   const w = world(on, { engine: { status: STATUS, 'ask-user': ASKED, answered: { ok: true, cleared: true, run: summary({ state_stamp: '1:1' }) }, 'next-action': { ok: true, action: 'yield', reason: 'asked-user' } } })
   on('turn.start', (_, e) => e as never)
