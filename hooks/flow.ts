@@ -825,22 +825,40 @@ export async function answerQueued($: EngineInterface, text: string): Promise<vo
  * The engine delivered a message the person typed during a turn into that turn, as a
  * `queued_command` row, instead of starting a turn on it (tests/STEP0.md, N1): Claude reads it now,
  * so the question they saw when they typed it is answered; never one Claude asked since, which it
- * asked before reading the message. `text` is the row as the model reads it, the message inside
- * the engine's framing: the longest queued message it holds is the one delivered, and only that
- * one is retired, so a short one ("1") another message happens to contain still answers when it
- * is read. A row that holds none of them answers nothing: the hold stays until the person's next
- * message or `/arl-resume`, the safe way to be wrong.
+ * asked before reading the message. `text` is the row as the model reads it: the message is taken
+ * out of the engine's framing (`deliveredMessage`) and must be a queued one exactly, never one the
+ * row merely contains, and only that one is retired. A row whose framing is not the measured one,
+ * or whose message is not queued, answers nothing: the hold stays until the person's next message
+ * or `/arl-resume`, the safe way to be wrong.
  */
 export async function answerDelivered($: EngineInterface, text: string): Promise<void> {
   if (session.dir === '') return
   await sameSession($)
-  let read: (typeof queued)[number] | undefined
-  for (const message of queued) {
-    if (message.text !== '' && text.includes(message.text) && message.text.length > (read?.text.length ?? 0)) read = message
-  }
-  if (read === undefined) return
-  queued.splice(queued.indexOf(read), 1)
-  await acknowledge($, read.holdId)
+  const message = deliveredMessage(text)
+  if (message === undefined) return
+  const at = queued.findIndex(entry => entry.text === message)
+  if (at < 0) return
+  const [read] = queued.splice(at, 1)
+  if (read !== undefined) await acknowledge($, read.holdId)
+}
+
+/** The line the engine's framing of a delivered message starts with (tests/STEP0.md, N1). */
+const DELIVERED_LEAD = 'The user sent a new message while you were working:\n'
+
+/** What the engine's framing says after the message. */
+const DELIVERED_TAIL = '\n\nThis is how Claude Code surfaces messages the user sends mid-turn'
+
+/**
+ * The message a `queued_command` row delivers, as the person typed it: what lies between the
+ * framing's lead and its tail, the last one, since the message may hold blank lines. `undefined`
+ * when the row is not framed so: the framing is the engine's, and may change.
+ */
+export function deliveredMessage(text: string): string | undefined {
+  const start = text.indexOf(DELIVERED_LEAD)
+  if (start < 0) return undefined
+  const from = start + DELIVERED_LEAD.length
+  const end = text.lastIndexOf(DELIVERED_TAIL)
+  return end < from ? undefined : text.slice(from, end)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {
