@@ -800,8 +800,7 @@ export async function answerAtNextTurn($: EngineInterface, text: string): Promis
  * turn of this session, Claude reads it now, so a question it held the loop on is answered. Any
  * other turn (a notification, the loop's own prompt) answers nothing, but retries what this
  * session owes. A message the engine delivered into the running turn instead starts no turn of its
- * own: the hold then stays until the person's next message or `/arl-resume`, the safe way to be
- * wrong.
+ * own: `answerDelivered` answers for it.
  */
 export async function answerQueued($: EngineInterface, text: string): Promise<void> {
   if (session.dir === '') return
@@ -811,6 +810,24 @@ export async function answerQueued($: EngineInterface, text: string): Promise<vo
   const at = queued.indexOf(text)
   if (at >= 0) queued.splice(at, 1)
   if (at >= 0 || unacknowledged) await acknowledge($, at >= 0)
+}
+
+/**
+ * The engine delivered a message the person typed during a turn into that turn, as a
+ * `queued_command` row, instead of starting a turn on it (tests/STEP0.md, N1): Claude reads it now,
+ * so a question it held the loop on is answered, as by a turn that starts on it. `text` is the
+ * row as the model reads it, the message inside the engine's framing: every queued message it
+ * holds is retired, so no later turn answers for it again. A row that holds none of them answers
+ * nothing: the hold stays until the person's next message or `/arl-resume`, the safe way to be
+ * wrong.
+ */
+export async function answerDelivered($: EngineInterface, text: string): Promise<void> {
+  if (session.dir === '') return
+  await sameSession($)
+  const read = queued.filter(message => message !== '' && text.includes(message))
+  if (read.length === 0) return
+  for (const message of read) queued.splice(queued.indexOf(message), 1)
+  await acknowledge($, true)
 }
 
 export async function addRoot($: EngineInterface, input: Record<string, unknown>): Promise<string> {

@@ -1305,6 +1305,37 @@ alongside, scripted by `run-step8.sh` (results kept outside the repo).
   (`runSubagentCall`), so a reviewer that cannot read under Code Mode fails, never approves.
 - A review called from a script gets eight minutes, its repair included, best effort (M7).
 
+## Session N — a message typed during a turn, measured 2026-12-16
+
+Claude Code 2.1.348, interactive, Code Mode on, with a throwaway mod (built as in J's "How the
+probes were built") that logged `prompt.submit`, `session.append` and `prompt.attachment`.
+The prompt had Claude run `sleep 25`; a message was typed and sent while it ran.
+
+### N1. A message typed during a turn is delivered into it, and starts no turn: measured
+
+At Enter, `prompt.submit` carried the text, `origin: { kind: 'composer' }` and the running
+turn's `turnId`. At the next tool result the engine delivered it into the same turn: no
+`turn.start` followed for it. The delivery appended one row to `session.append` with
+`door: 'delivery'`, `origin: { kind: 'composer' }` (the person, not the engine) and a message
+`{ type: 'attachment', name: 'queued_command', role: 'user' }` whose one text block is the
+message inside the engine's framing:
+
+```text
+<system-reminder>
+The user sent a new message while you were working:
+<the message>
+
+This is how Claude Code surfaces messages the user sends mid-turn — … Address the message above
+as you continue this turn.
+</system-reminder>
+```
+
+`prompt.attachment` raised the same text as type `queued_command`, with `origin: { kind:
+'engine' }`. A live run met it: the person typed their answer to an `ask_user` question while a
+turn the output of a `!` command had started was running, and the hold stayed until
+`/arl-resume`. The mod now answers on that row (`answerDelivered`, `hooks/flow.ts`), only for
+the person's origin, so a notification delivered the same way answers nothing.
+
 ## If A1 fails
 
 Expansion not running in skill bodies is the only outcome that forces a redesign. The fallback:
