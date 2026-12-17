@@ -119,8 +119,9 @@ for development.
 
 Every Python, shell, TypeScript and JavaScript source, the Makefile and the repo-local `.mk`
 fragments carry the GPL-3.0-or-later header (the IntelliJ "GNU GPLv3" profile in
-`.idea/copyright/`; in Python, after the module docstring). `scripts/check-license-headers.sh`
-enforces it. A new file takes the year of its first commit. YAML, JSON and Markdown are exempt.
+`.idea/copyright/`; in Python, after the module docstring). The `check-license-headers` hook of
+`leinardi/make-common` enforces it, as `.license-headers.conf` tells it to. A new file takes the year
+of its first commit. YAML, JSON and Markdown are exempt.
 
 ### Python conventions
 
