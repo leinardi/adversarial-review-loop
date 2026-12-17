@@ -40,15 +40,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # The warm-up's python_version (3.x): its resolved version is part of the cache key, so any
-      # other version would never restore the warm-up's entry. The hooks need no specific Python;
+      # The warm-up's python_version, an exact release: it is part of the cache key, so any other
+      # version would never restore the warm-up's entry. The hooks need no specific Python;
       # mypy and ruff check against 3.12 (mypy.ini, .ruff.toml), and the test jobs run on 3.12, the
       # supported floor.
       - name: Set up Python
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.x"
+          python-version: "3.15.3"
 
       # The node hooks (markdownlint-cli2, prettier-yaml, eslint) build their environments on the
       # runner's node rather than downloading one.
@@ -126,6 +126,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   pre-commit-hooks:
@@ -156,6 +157,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
           hooks: |
             check-merge-conflict
@@ -192,6 +194,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   mypy:
@@ -219,6 +222,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   ruff:
@@ -246,6 +250,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   shellcheck:
@@ -273,6 +278,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   yamllint:
@@ -300,6 +306,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
+          python-version: "3.15.3"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   conventional-commits:
@@ -331,6 +338,7 @@ jobs:
         with:
           from-ref: ${{ github.event.pull_request.base.sha || 'origin/main' }}
           to-ref: ${{ github.event.pull_request.head.sha || 'HEAD' }}
+          python-version: "3.15.3"
 
   # The one required check that stands for the rest: GitHub counts a skipped required job as passing,
   # so this job runs always and decides. Every needed job must succeed, except that on a push
