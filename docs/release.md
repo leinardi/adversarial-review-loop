@@ -20,7 +20,8 @@ and `simple-tag-and-release`.
    GitHub fires no `pull_request` event for a pull request opened with `GITHUB_TOKEN`.
 3. Review the pull request and merge it with a merge commit once CI is green. Do not push to the
    branch or use "Update branch": to bring it up to date, dispatch the Release workflow again with
-   the same version.
+   the same version. The pull request gets no automatic review, since GitHub starts no workflow for
+   one opened with `GITHUB_TOKEN`, so merge it with the maintainer's bypass.
 4. The merge is a push to `main` that changes `plugin.json`. The workflow checks that the merge is
    exactly that bump pull request, waits for CI on the merge commit, then tags it and creates the
    GitHub release with notes generated from the merged pull requests. A version lower than the

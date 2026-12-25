@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/leinardi/ai-code-review/v1/schema/settings.schema.json
+#
+# How https://github.com/leinardi/ai-code-review reviews the pull requests here. Only the version on
+# main counts. AGENTS.md ("Pull request reviews") says how to work with it.
+
+# gh-leinardi-iac requires the check this reports, so switching it off here blocks every merge.
+approve: true
+
+guidance:
+  - .agents/skills/adversarial-review/SKILL.md
+  - AGENTS.md
+
+instructions:
+  - text: |
+      CI runs `make test` and every pre-commit hook except typecheck-mod, so do not report missing
+      evidence for those. It runs neither typecheck-mod nor `make test-mod`.
+  - text: |
+      The benchmark's seed patches plant bugs on purpose, and the `.truth.json` beside each one
+      describes them. Do not report a planted bug as a defect. Report a description that does not
+      match its patch.
+    paths:
+      - tests/bench/seeds/**
+  - text: |
+      These files are copies from make-common, where a change to them is made and reviewed. Report
+      only an edit that does not come from there, or what would break this repository.
+    paths:
+      - .mk/.mk-common-version
+      - .mk/help.mk
+      - .mk/pre-commit.mk
+      - scripts/bootstrap-mk-common.sh
+
+skip:
+  titles: [WIP]
+
+related:
+  - repos:
+      - leinardi/gh-reusable-workflows
+      - leinardi/gha-pre-commit-reviewdog-actions
+      - leinardi/make-common
+    why: >-
+      The release and warm-up workflows and the reviewdog and commit message actions that
+      .github/workflows/ calls, pinned by commit, and the make fragments and license header hook
+      taken from make-common. Look there when a pin moves, or for the inputs of a call.
+    clone: on-demand
