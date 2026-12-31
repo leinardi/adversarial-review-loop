@@ -159,5 +159,5 @@ All commits are Conventional Commits 1.0.0 **with a scope**: `<type>(<scope>)[!]
 enforced by the `commit-msg` hook and CI. A change users receive (`scripts/`, `hooks/`, `types/`,
 `prompts/`, `.claude-plugin/`) is `feat` or `fix`; anything else (CI, tests, docs, tooling) is
 another type. svu derives the release from these types, so a wrong type ships a wrong version; see
-[`docs/release.md`](docs/release.md). The v4 work lands on the `v4` branch, one reviewed commit per
-phase, and merges to `main` in one pull request.
+[`docs/release.md`](docs/release.md). Work lands on a topic branch and merges to `main` through a
+pull request; a multi-phase plan gets one reviewed commit per phase.
