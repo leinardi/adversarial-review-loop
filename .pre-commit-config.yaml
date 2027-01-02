@@ -20,7 +20,7 @@ repos:
     hooks:
       - id: checkmake
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+    rev: v2.5.0
     hooks:
       - id: mypy
         additional_dependencies:
@@ -45,7 +45,7 @@ repos:
           ]
         stages: [manual]
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args: ["--fix"]
@@ -68,14 +68,14 @@ repos:
         args: ["-oneline", "-shellcheck", "shellcheck -S error"]
         stages: [manual]
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
+    rev: v0.25.0
     hooks:
       - id: markdownlint-cli2
         additional_dependencies:
           - markdownlint-rule-table-format@1.0.3
   # Pinned rather than taken from the system, so a developer machine and CI run the same release.
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
         args: ["-x"]
@@ -123,7 +123,7 @@ repos:
   # Every source file carries the GPL-3.0-or-later header: .license-headers.conf names the files and
   # the text.
   - repo: https://github.com/leinardi/make-common
-    rev: v1.21.0
+    rev: v1.22.4
     hooks:
       - id: check-license-headers
   - repo: https://github.com/adrienverge/yamllint
